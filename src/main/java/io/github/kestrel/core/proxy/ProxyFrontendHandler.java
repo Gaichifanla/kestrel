@@ -1,0 +1,259 @@
+package io.github.kestrel.core.proxy;
+
+import io.github.kestrel.core.client.BackendConnectionPool;
+import io.github.kestrel.core.client.RoundRobinLoadBalancer;
+import io.github.kestrel.core.context.BackendNode;
+import io.github.kestrel.core.context.ProxyContext;
+import io.github.kestrel.filter.DefaultFilterChain;
+import io.github.kestrel.filter.ProxyFilter;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.DefaultHttpRequest;
+import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpObject;
+import io.netty.handler.codec.http.HttpRequest;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpUtil;
+import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.util.ReferenceCountUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Queue;
+
+/**
+ * Handles client HTTP requests, runs the SPI filter chain, acquires a same-EventLoop
+ * backend connection from the pool, and streams request chunks with backpressure.
+ */
+public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject> {
+
+    private static final Logger log = LoggerFactory.getLogger(ProxyFrontendHandler.class);
+
+    private final List<ProxyFilter> filters;
+    private final RoundRobinLoadBalancer loadBalancer;
+    private final BackendConnectionPool connectionPool;
+
+    private final Queue<HttpContent> pendingContents = new ArrayDeque<>(4);
+
+    private ProxyContext currentContext;
+    private Channel outboundChannel;
+    private BackendNode activeNode;
+    private boolean acquiringBackend = false;
+    private boolean drainingRejectedRequest = false;
+
+    public ProxyFrontendHandler(List<ProxyFilter> filters,
+                                RoundRobinLoadBalancer loadBalancer,
+                                BackendConnectionPool connectionPool) {
+        this.filters = filters;
+        this.loadBalancer = loadBalancer;
+        this.connectionPool = connectionPool;
+    }
+
+    @Override
+    protected void channelRead0(ChannelHandlerContext ctx, HttpObject msg) {
+        if (msg instanceof HttpRequest request) {
+            handleHttpRequest(ctx, request);
+        }
+
+        if (msg instanceof HttpContent content) {
+            handleHttpContent(ctx, content);
+        }
+    }
+
+    private void handleHttpRequest(ChannelHandlerContext ctx, HttpRequest request) {
+        drainingRejectedRequest = false;
+        releasePendingContents();
+
+        ProxyContext proxyCtx = new ProxyContext(ctx.channel(), request);
+        this.currentContext = proxyCtx;
+
+        DefaultFilterChain chain = new DefaultFilterChain(filters, this::dispatchToBackend);
+        chain.next(proxyCtx);
+
+        if (proxyCtx.isShortCircuited()) {
+            drainingRejectedRequest = true;
+            sendError(ctx.channel(),
+                    proxyCtx.getRejectStatus() != null ? proxyCtx.getRejectStatus() : HttpResponseStatus.FORBIDDEN,
+                    proxyCtx.getRejectMessage() != null ? proxyCtx.getRejectMessage() : "Request rejected by proxy filter",
+                    HttpUtil.isKeepAlive(request));
+        }
+    }
+
+    private void dispatchToBackend(ProxyContext proxyCtx) {
+        Channel inboundChannel = proxyCtx.getInboundChannel();
+        BackendNode targetNode = proxyCtx.getTargetNode();
+        if (targetNode == null) {
+            targetNode = loadBalancer.select();
+            proxyCtx.setTargetNode(targetNode);
+        }
+
+        HttpRequest inboundReq = proxyCtx.getRequest();
+        boolean clientKeepAlive = HttpUtil.isKeepAlive(inboundReq);
+
+        // Build clean outbound HttpRequest header (preserving raw headers & updating Host)
+        DefaultHttpRequest outboundReq = new DefaultHttpRequest(
+                inboundReq.protocolVersion(), inboundReq.method(), inboundReq.uri());
+        outboundReq.headers().set(inboundReq.headers());
+        outboundReq.headers().set(HttpHeaderNames.HOST, targetNode.address());
+        HttpUtil.setKeepAlive(outboundReq, true);
+
+        // Pause reading further body chunks until the backend channel is ready
+        inboundChannel.config().setAutoRead(false);
+        acquiringBackend = true;
+        activeNode = targetNode;
+
+        BackendNode finalNode = targetNode;
+        connectionPool.acquire(inboundChannel.eventLoop(), finalNode).addListener(future -> {
+            acquiringBackend = false;
+            if (!future.isSuccess()) {
+                log.error("Failed to acquire backend connection to {} for reqId={}",
+                        finalNode.address(), proxyCtx.getRequestId(), future.cause());
+                releasePendingContents();
+                if (inboundChannel.isActive()) {
+                    inboundChannel.config().setAutoRead(true);
+                    sendError(inboundChannel, HttpResponseStatus.BAD_GATEWAY,
+                            "Failed to connect to Elasticsearch node: " + finalNode.address(), false);
+                }
+                return;
+            }
+
+            Channel backendCh = (Channel) future.getNow();
+            if (!inboundChannel.isActive()) {
+                releasePendingContents();
+                connectionPool.release(inboundChannel.eventLoop(), finalNode, backendCh);
+                return;
+            }
+
+            this.outboundChannel = backendCh;
+            backendCh.pipeline().addLast(ProxyBackendHandler.HANDLER_NAME, new ProxyBackendHandler(
+                    proxyCtx,
+                    clientKeepAlive,
+                    () -> onBackendCompleted(inboundChannel, finalNode, backendCh)
+            ));
+
+            backendCh.write(outboundReq);
+
+            // Flush any HttpContent chunks that arrived in the same decode batch as HttpRequest
+            boolean sawLast = false;
+            HttpContent pending;
+            while ((pending = pendingContents.poll()) != null) {
+                if (pending instanceof LastHttpContent) {
+                    sawLast = true;
+                }
+                backendCh.write(pending);
+            }
+            if (sawLast) {
+                backendCh.flush();
+            } else {
+                backendCh.flush();
+                if (backendCh.isWritable()) {
+                    inboundChannel.config().setAutoRead(true);
+                }
+            }
+        });
+    }
+
+    private void handleHttpContent(ChannelHandlerContext ctx, HttpContent content) {
+        if (drainingRejectedRequest) {
+            if (content instanceof LastHttpContent) {
+                drainingRejectedRequest = false;
+            }
+            return;
+        }
+
+        if (acquiringBackend) {
+            pendingContents.add((HttpContent) ReferenceCountUtil.retain(content));
+            return;
+        }
+
+        if (outboundChannel != null && outboundChannel.isActive()) {
+            boolean isLast = content instanceof LastHttpContent;
+            if (isLast) {
+                outboundChannel.writeAndFlush(ReferenceCountUtil.retain(content));
+            } else {
+                outboundChannel.write(ReferenceCountUtil.retain(content));
+                if (!outboundChannel.isWritable()) {
+                    ctx.channel().config().setAutoRead(false);
+                }
+            }
+        }
+    }
+
+    @Override
+    public void channelReadComplete(ChannelHandlerContext ctx) {
+        if (outboundChannel != null && outboundChannel.isActive()) {
+            outboundChannel.flush();
+        }
+    }
+
+    @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+        if (ctx.channel().isWritable() && outboundChannel != null && outboundChannel.isActive()) {
+            outboundChannel.config().setAutoRead(true);
+        }
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) {
+        releasePendingContents();
+        if (outboundChannel != null) {
+            Channel ch = outboundChannel;
+            BackendNode node = activeNode;
+            outboundChannel = null;
+            activeNode = null;
+            ch.close();
+            if (node != null) {
+                connectionPool.release(ctx.channel().eventLoop(), node, ch);
+            }
+        }
+    }
+
+    @Override
+    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        log.error("Frontend error on channel={}", ctx.channel().remoteAddress(), cause);
+        releasePendingContents();
+        ctx.close();
+    }
+
+    private void onBackendCompleted(Channel inboundChannel, BackendNode node, Channel backendCh) {
+        if (this.outboundChannel == backendCh) {
+            this.outboundChannel = null;
+            this.activeNode = null;
+        }
+        connectionPool.release(inboundChannel.eventLoop(), node, backendCh);
+        if (inboundChannel.isActive()) {
+            inboundChannel.config().setAutoRead(true);
+        }
+    }
+
+    private void releasePendingContents() {
+        HttpContent content;
+        while ((content = pendingContents.poll()) != null) {
+            ReferenceCountUtil.safeRelease(content);
+        }
+    }
+
+    private void sendError(Channel channel, HttpResponseStatus status, String message, boolean keepAlive) {
+        byte[] bytes = ("{\"error\":\"" + status.reasonPhrase() + "\",\"reason\":\""
+                + message.replace("\"", "'") + "\"}").getBytes(StandardCharsets.UTF_8);
+        DefaultFullHttpResponse response = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=UTF-8");
+        response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
+        HttpUtil.setKeepAlive(response, keepAlive);
+
+        var future = channel.writeAndFlush(response);
+        if (!keepAlive) {
+            future.addListener(ChannelFutureListener.CLOSE);
+        }
+    }
+}

@@ -1,0 +1,166 @@
+package io.github.kestrel.core.proxy;
+
+import io.github.kestrel.core.context.ProxyContext;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpObject;
+import io.netty.handler.codec.http.HttpResponse;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpUtil;
+import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.util.ReferenceCountUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Streams HTTP responses from a backend Elasticsearch node back to the client channel
+ * with backpressure control, then returns the backend channel to the pool.
+ */
+public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject> {
+
+    public static final String HANDLER_NAME = "proxy-backend";
+    private static final Logger log = LoggerFactory.getLogger(ProxyBackendHandler.class);
+
+    private final ProxyContext proxyContext;
+    private final boolean clientKeepAlive;
+    private final Runnable onCompleted;
+
+    private boolean backendKeepAlive = true;
+    private int responseStatusCode = -1;
+    private boolean responseStarted = false;
+    private boolean completed = false;
+
+    public ProxyBackendHandler(ProxyContext proxyContext, boolean clientKeepAlive, Runnable onCompleted) {
+        this.proxyContext = proxyContext;
+        this.clientKeepAlive = clientKeepAlive;
+        this.onCompleted = onCompleted;
+    }
+
+    @Override
+    protected void channelRead0(ChannelHandlerContext ctx, HttpObject msg) {
+        Channel inboundChannel = proxyContext.getInboundChannel();
+        if (!inboundChannel.isActive()) {
+            ctx.channel().close();
+            finishOnce(ctx);
+            return;
+        }
+
+        if (msg instanceof HttpResponse response) {
+            responseStarted = true;
+            responseStatusCode = response.status().code();
+            backendKeepAlive = HttpUtil.isKeepAlive(response);
+            HttpUtil.setKeepAlive(response, clientKeepAlive);
+            inboundChannel.write(ReferenceCountUtil.retain(response));
+        }
+
+        if (msg instanceof HttpContent content) {
+            boolean isLast = content instanceof LastHttpContent;
+            if (isLast) {
+                var future = inboundChannel.writeAndFlush(ReferenceCountUtil.retain(content));
+                if (!clientKeepAlive) {
+                    future.addListener(ChannelFutureListener.CLOSE);
+                }
+                if (log.isInfoEnabled()) {
+                    log.info("reqId={} method={} uri={} backend={} status={} costMs={}",
+                            proxyContext.getRequestId(),
+                            proxyContext.getRequest().method(),
+                            proxyContext.getRequest().uri(),
+                            proxyContext.getTargetNode().address(),
+                            responseStatusCode,
+                            String.format("%.2f", proxyContext.elapsedMillis()));
+                }
+                if (!backendKeepAlive) {
+                    ctx.channel().close();
+                }
+                finishOnce(ctx);
+            } else {
+                inboundChannel.write(ReferenceCountUtil.retain(content));
+                if (!inboundChannel.isWritable()) {
+                    ctx.channel().config().setAutoRead(false);
+                }
+            }
+        }
+    }
+
+    @Override
+    public void channelReadComplete(ChannelHandlerContext ctx) {
+        Channel inboundChannel = proxyContext.getInboundChannel();
+        if (inboundChannel.isActive()) {
+            inboundChannel.flush();
+        }
+    }
+
+    @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+        Channel inboundChannel = proxyContext.getInboundChannel();
+        if (ctx.channel().isWritable() && inboundChannel.isActive()) {
+            inboundChannel.config().setAutoRead(true);
+        }
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) {
+        if (!completed) {
+            Channel inboundChannel = proxyContext.getInboundChannel();
+            if (inboundChannel.isActive()) {
+                if (!responseStarted) {
+                    sendBadGateway(inboundChannel, "Backend Elasticsearch connection closed unexpectedly");
+                } else {
+                    inboundChannel.close();
+                }
+            }
+            finishOnce(ctx);
+        }
+    }
+
+    @Override
+    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        log.error("Backend error for reqId={} backend={}",
+                proxyContext.getRequestId(),
+                proxyContext.getTargetNode().address(),
+                cause);
+        ctx.channel().close();
+        if (!completed) {
+            Channel inboundChannel = proxyContext.getInboundChannel();
+            if (inboundChannel.isActive()) {
+                if (!responseStarted) {
+                    sendBadGateway(inboundChannel, "Backend error: " + cause.getMessage());
+                } else {
+                    inboundChannel.close();
+                }
+            }
+            finishOnce(ctx);
+        }
+    }
+
+    private void finishOnce(ChannelHandlerContext ctx) {
+        if (completed) {
+            return;
+        }
+        completed = true;
+        ctx.channel().config().setAutoRead(true);
+        if (ctx.pipeline().get(HANDLER_NAME) != null) {
+            ctx.pipeline().remove(HANDLER_NAME);
+        }
+        onCompleted.run();
+    }
+
+    private void sendBadGateway(Channel inboundChannel, String message) {
+        byte[] bytes = ("{\"error\":\"bad_gateway\",\"reason\":\"" + message.replace("\"", "'") + "\"}")
+                .getBytes(StandardCharsets.UTF_8);
+        DefaultFullHttpResponse resp = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY, Unpooled.wrappedBuffer(bytes));
+        resp.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=UTF-8");
+        resp.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
+        inboundChannel.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+    }
+}
