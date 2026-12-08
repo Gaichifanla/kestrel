@@ -70,13 +70,8 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
                     future.addListener(ChannelFutureListener.CLOSE);
                 }
                 if (log.isInfoEnabled()) {
-                    log.info("reqId={} method={} uri={} backend={} status={} costMs={}",
-                            proxyContext.getRequestId(),
-                            proxyContext.getRequest().method(),
-                            proxyContext.getRequest().uri(),
-                            proxyContext.getTargetNode().address(),
-                            responseStatusCode,
-                            String.format("%.2f", proxyContext.elapsedMillis()));
+                    String costMs = String.format("%.2f", proxyContext.elapsedMillis());
+                    log.info("reqId={} method={} uri={} backend={} status={} costMs={}", proxyContext.getRequestId(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), proxyContext.getTargetNode().address(), responseStatusCode, costMs);
                 }
                 if (!backendKeepAlive) {
                     ctx.channel().close();
@@ -124,10 +119,7 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        log.error("Backend error for reqId={} backend={}",
-                proxyContext.getRequestId(),
-                proxyContext.getTargetNode().address(),
-                cause);
+        log.error("Backend error for reqId={} backend={}", proxyContext.getRequestId(), proxyContext.getTargetNode().address(), cause);
         ctx.channel().close();
         if (!completed) {
             Channel inboundChannel = proxyContext.getInboundChannel();
@@ -155,10 +147,9 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
     }
 
     private void sendBadGateway(Channel inboundChannel, String message) {
-        byte[] bytes = ("{\"error\":\"bad_gateway\",\"reason\":\"" + message.replace("\"", "'") + "\"}")
-                .getBytes(StandardCharsets.UTF_8);
-        DefaultFullHttpResponse resp = new DefaultFullHttpResponse(
-                HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY, Unpooled.wrappedBuffer(bytes));
+        String body = "{\"error\":\"bad_gateway\",\"reason\":\"" + message.replace("\"", "'") + "\"}";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        DefaultFullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY, Unpooled.wrappedBuffer(bytes));
         resp.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=UTF-8");
         resp.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
         inboundChannel.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);

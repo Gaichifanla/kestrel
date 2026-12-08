@@ -44,15 +44,12 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
 
     private final Queue<HttpContent> pendingContents = new ArrayDeque<>(4);
 
-    private ProxyContext currentContext;
     private Channel outboundChannel;
     private BackendNode activeNode;
     private boolean acquiringBackend = false;
     private boolean drainingRejectedRequest = false;
 
-    public ProxyFrontendHandler(List<ProxyFilter> filters,
-                                RoundRobinLoadBalancer loadBalancer,
-                                BackendConnectionPool connectionPool) {
+    public ProxyFrontendHandler(List<ProxyFilter> filters, RoundRobinLoadBalancer loadBalancer, BackendConnectionPool connectionPool) {
         this.filters = filters;
         this.loadBalancer = loadBalancer;
         this.connectionPool = connectionPool;
@@ -74,17 +71,15 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         releasePendingContents();
 
         ProxyContext proxyCtx = new ProxyContext(ctx.channel(), request);
-        this.currentContext = proxyCtx;
 
         DefaultFilterChain chain = new DefaultFilterChain(filters, this::dispatchToBackend);
         chain.next(proxyCtx);
 
         if (proxyCtx.isShortCircuited()) {
             drainingRejectedRequest = true;
-            sendError(ctx.channel(),
-                    proxyCtx.getRejectStatus() != null ? proxyCtx.getRejectStatus() : HttpResponseStatus.FORBIDDEN,
-                    proxyCtx.getRejectMessage() != null ? proxyCtx.getRejectMessage() : "Request rejected by proxy filter",
-                    HttpUtil.isKeepAlive(request));
+            HttpResponseStatus status = proxyCtx.getRejectStatus() != null ? proxyCtx.getRejectStatus() : HttpResponseStatus.FORBIDDEN;
+            String message = proxyCtx.getRejectMessage() != null ? proxyCtx.getRejectMessage() : "Request rejected by proxy filter";
+            sendError(ctx.channel(), status, message, HttpUtil.isKeepAlive(request));
         }
     }
 
@@ -100,8 +95,7 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         boolean clientKeepAlive = HttpUtil.isKeepAlive(inboundReq);
 
         // Build clean outbound HttpRequest header (preserving raw headers & updating Host)
-        DefaultHttpRequest outboundReq = new DefaultHttpRequest(
-                inboundReq.protocolVersion(), inboundReq.method(), inboundReq.uri());
+        DefaultHttpRequest outboundReq = new DefaultHttpRequest(inboundReq.protocolVersion(), inboundReq.method(), inboundReq.uri());
         outboundReq.headers().set(inboundReq.headers());
         outboundReq.headers().set(HttpHeaderNames.HOST, targetNode.address());
         HttpUtil.setKeepAlive(outboundReq, true);
@@ -115,13 +109,11 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         connectionPool.acquire(inboundChannel.eventLoop(), finalNode).addListener(future -> {
             acquiringBackend = false;
             if (!future.isSuccess()) {
-                log.error("Failed to acquire backend connection to {} for reqId={}",
-                        finalNode.address(), proxyCtx.getRequestId(), future.cause());
+                log.error("Failed to acquire backend connection to {} for reqId={}", finalNode.address(), proxyCtx.getRequestId(), future.cause());
                 releasePendingContents();
                 if (inboundChannel.isActive()) {
                     inboundChannel.config().setAutoRead(true);
-                    sendError(inboundChannel, HttpResponseStatus.BAD_GATEWAY,
-                            "Failed to connect to Elasticsearch node: " + finalNode.address(), false);
+                    sendError(inboundChannel, HttpResponseStatus.BAD_GATEWAY, "Failed to connect to Elasticsearch node: " + finalNode.address(), false);
                 }
                 return;
             }
@@ -134,11 +126,8 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
             }
 
             this.outboundChannel = backendCh;
-            backendCh.pipeline().addLast(ProxyBackendHandler.HANDLER_NAME, new ProxyBackendHandler(
-                    proxyCtx,
-                    clientKeepAlive,
-                    () -> onBackendCompleted(inboundChannel, finalNode, backendCh)
-            ));
+            Runnable onCompleted = () -> onBackendCompleted(inboundChannel, finalNode, backendCh);
+            backendCh.pipeline().addLast(ProxyBackendHandler.HANDLER_NAME, new ProxyBackendHandler(proxyCtx, clientKeepAlive, onCompleted));
 
             backendCh.write(outboundReq);
 
@@ -243,10 +232,9 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     }
 
     private void sendError(Channel channel, HttpResponseStatus status, String message, boolean keepAlive) {
-        byte[] bytes = ("{\"error\":\"" + status.reasonPhrase() + "\",\"reason\":\""
-                + message.replace("\"", "'") + "\"}").getBytes(StandardCharsets.UTF_8);
-        DefaultFullHttpResponse response = new DefaultFullHttpResponse(
-                HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
+        String body = "{\"error\":\"" + status.reasonPhrase() + "\",\"reason\":\"" + message.replace("\"", "'") + "\"}";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
         response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=UTF-8");
         response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
         HttpUtil.setKeepAlive(response, keepAlive);

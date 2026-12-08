@@ -48,9 +48,7 @@ public class ProxyServer {
         this.connectionPool = new BackendConnectionPool(config.getBackend());
 
         this.bossGroup = new NioEventLoopGroup(serverCfg.getBossThreads());
-        this.workerGroup = serverCfg.getWorkerThreads() > 0
-                ? new NioEventLoopGroup(serverCfg.getWorkerThreads())
-                : new NioEventLoopGroup();
+        this.workerGroup = serverCfg.getWorkerThreads() > 0 ? new NioEventLoopGroup(serverCfg.getWorkerThreads()) : new NioEventLoopGroup();
 
         ServerBootstrap bootstrap = new ServerBootstrap()
                 .group(bossGroup, workerGroup)
@@ -68,8 +66,8 @@ public class ProxyServer {
                 });
 
         this.serverChannel = bootstrap.bind(serverCfg.getHost(), serverCfg.getPort()).sync().channel();
-        log.info("kestrel started on {}:{} -> backends={}",
-                serverCfg.getHost(), getBoundPort(), nodes.stream().map(BackendNode::address).toList());
+        List<String> backendAddresses = nodes.stream().map(BackendNode::address).toList();
+        log.info("kestrel started on {}:{} -> backends={}", serverCfg.getHost(), getBoundPort(), backendAddresses);
     }
 
     public int getBoundPort() {
