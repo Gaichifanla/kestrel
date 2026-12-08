@@ -1,0 +1,107 @@
+package io.github.kestrel.filter.builtin;
+
+import io.github.kestrel.config.ProxyConfig;
+import io.github.kestrel.core.context.ProxyContext;
+import io.github.kestrel.filter.FilterChain;
+import io.github.kestrel.filter.ProxyFilter;
+import io.github.kestrel.protocol.RequestDescriptor;
+import io.github.kestrel.protocol.RestAction;
+import io.github.kestrel.protocol.SearchDslInspector;
+import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.QueryStringDecoder;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Protects Elasticsearch clusters from destructive index deletions and risky _search DSL queries
+ * (deep pagination, oversized result windows, leading wildcard queries).
+ */
+public class DslGuardFilter implements ProxyFilter {
+
+    private final ProxyConfig.GuardConfig config;
+
+    public DslGuardFilter(ProxyConfig.GuardConfig config) {
+        this.config = config != null ? config : new ProxyConfig.GuardConfig();
+    }
+
+    @Override
+    public String name() {
+        return "dsl-guard";
+    }
+
+    @Override
+    public int order() {
+        return 30;
+    }
+
+    @Override
+    public void onRequest(ProxyContext ctx, FilterChain chain) {
+        if (!config.isEnabled()) {
+            chain.next(ctx);
+            return;
+        }
+
+        RequestDescriptor descriptor = ctx.getDescriptor();
+
+        // 1. Zero-overhead URI guard: block wildcard/all index deletion (e.g. DELETE /*, DELETE /_all, DELETE /logs-*)
+        if (config.isBlockWildcardDelete()
+                && HttpMethod.DELETE.equals(ctx.getRequest().method())
+                && descriptor.action() == RestAction.INDEX_WRITE
+                && descriptor.wildcardIndex()) {
+            ctx.reject(HttpResponseStatus.FORBIDDEN, "Wildcard index deletion is forbidden: " + descriptor.rawPath());
+            return;
+        }
+
+        // 2. Search-specific guards: URL query params + on-demand streaming body inspection
+        if (descriptor.action() == RestAction.SEARCH) {
+            Optional<String> queryViolation = checkQueryParams(ctx.getRequest().uri());
+            if (queryViolation.isPresent()) {
+                ctx.reject(HttpResponseStatus.FORBIDDEN, queryViolation.get());
+                return;
+            }
+
+            if ("_search".equals(descriptor.endpoint()) || descriptor.endpoint().endsWith("/_search")) {
+                ctx.enableBodyInspection(config.getMaxSearchBodyBytes(), body -> {
+                    Optional<String> bodyViolation = SearchDslInspector.inspect(body, config);
+                    bodyViolation.ifPresent(reason -> ctx.reject(HttpResponseStatus.FORBIDDEN, reason));
+                });
+            }
+        }
+
+        chain.next(ctx);
+    }
+
+    private Optional<String> checkQueryParams(String uri) {
+        if (uri == null || uri.indexOf('?') < 0) {
+            return Optional.empty();
+        }
+        Map<String, List<String>> params = new QueryStringDecoder(uri).parameters();
+        Integer from = parseIntParam(params, "from");
+        Integer size = parseIntParam(params, "size");
+
+        if (size != null && config.getMaxSize() > 0 && size > config.getMaxSize()) {
+            return Optional.of("Query param 'size' (" + size + ") exceeds maximum allowed limit (" + config.getMaxSize() + ")");
+        }
+        int effectiveFrom = from != null ? from : 0;
+        int effectiveSize = size != null ? size : 10;
+        if ((from != null || size != null) && config.getMaxFromPlusSize() > 0 && ((long) effectiveFrom + effectiveSize) > config.getMaxFromPlusSize()) {
+            return Optional.of("Deep pagination blocked in query params: 'from + size' (" + ((long) effectiveFrom + effectiveSize) + ") exceeds limit (" + config.getMaxFromPlusSize() + ")");
+        }
+        return Optional.empty();
+    }
+
+    private static Integer parseIntParam(Map<String, List<String>> params, String key) {
+        List<String> values = params.get(key);
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(values.get(0));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

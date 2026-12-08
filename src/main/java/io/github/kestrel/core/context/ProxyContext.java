@@ -4,13 +4,17 @@ import io.github.kestrel.core.auth.AccountPrincipal;
 import io.github.kestrel.core.cluster.ClusterTarget;
 import io.github.kestrel.protocol.RequestClassifier;
 import io.github.kestrel.protocol.RequestDescriptor;
+import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponseStatus;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Carries per-request metadata across the filter chain and proxy forwarding lifecycle.
@@ -32,6 +36,8 @@ public class ProxyContext {
     private boolean shortCircuited;
     private HttpResponseStatus rejectStatus;
     private String rejectMessage;
+    private int maxInspectBodyBytes;
+    private List<Consumer<ByteBuf>> bodyInspectors;
 
     public ProxyContext(Channel inboundChannel, HttpRequest request) {
         this.requestId = REQUEST_ID_GEN.getAndIncrement();
@@ -109,6 +115,34 @@ public class ProxyContext {
 
     public String getRejectMessage() {
         return rejectMessage;
+    }
+
+    public void enableBodyInspection(int maxBytes, Consumer<ByteBuf> inspector) {
+        if (this.bodyInspectors == null) {
+            this.bodyInspectors = new ArrayList<>(2);
+        }
+        this.bodyInspectors.add(inspector);
+        this.maxInspectBodyBytes = Math.max(this.maxInspectBodyBytes, maxBytes);
+    }
+
+    public boolean isBodyInspectionRequired() {
+        return bodyInspectors != null && !bodyInspectors.isEmpty();
+    }
+
+    public int getMaxInspectBodyBytes() {
+        return maxInspectBodyBytes;
+    }
+
+    public void runBodyInspectors(ByteBuf body) {
+        if (bodyInspectors == null) {
+            return;
+        }
+        for (Consumer<ByteBuf> inspector : bodyInspectors) {
+            if (shortCircuited) {
+                break;
+            }
+            inspector.accept(body);
+        }
     }
 
     public void putAttribute(String key, Object value) {

@@ -12,6 +12,7 @@ public class ProxyConfig {
     private BackendConfig backend = new BackendConfig();
     private Map<String, ClusterConfig> clusters = new LinkedHashMap<>();
     private AuthConfig auth = new AuthConfig();
+    private GuardConfig guard = new GuardConfig();
 
     public ServerConfig getServer() {
         return server;
@@ -51,6 +52,14 @@ public class ProxyConfig {
 
     public void setAuth(AuthConfig auth) {
         this.auth = auth;
+    }
+
+    public GuardConfig getGuard() {
+        return guard;
+    }
+
+    public void setGuard(GuardConfig guard) {
+        this.guard = guard;
     }
 
     public static class ServerConfig {
@@ -256,6 +265,63 @@ public class ProxyConfig {
 
         public void setAllowAdmin(boolean allowAdmin) {
             this.allowAdmin = allowAdmin;
+        }
+    }
+
+    public static class GuardConfig {
+        private boolean enabled = true;
+        private boolean blockWildcardDelete = true;
+        private int maxSearchBodyBytes = 1024 * 1024;
+        private int maxFromPlusSize = 10000;
+        private int maxSize = 1000;
+        private boolean blockLeadingWildcard = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isBlockWildcardDelete() {
+            return blockWildcardDelete;
+        }
+
+        public void setBlockWildcardDelete(boolean blockWildcardDelete) {
+            this.blockWildcardDelete = blockWildcardDelete;
+        }
+
+        public int getMaxSearchBodyBytes() {
+            return maxSearchBodyBytes;
+        }
+
+        public void setMaxSearchBodyBytes(int maxSearchBodyBytes) {
+            this.maxSearchBodyBytes = maxSearchBodyBytes;
+        }
+
+        public int getMaxFromPlusSize() {
+            return maxFromPlusSize;
+        }
+
+        public void setMaxFromPlusSize(int maxFromPlusSize) {
+            this.maxFromPlusSize = maxFromPlusSize;
+        }
+
+        public int getMaxSize() {
+            return maxSize;
+        }
+
+        public void setMaxSize(int maxSize) {
+            this.maxSize = maxSize;
+        }
+
+        public boolean isBlockLeadingWildcard() {
+            return blockLeadingWildcard;
+        }
+
+        public void setBlockLeadingWildcard(boolean blockLeadingWildcard) {
+            this.blockLeadingWildcard = blockLeadingWildcard;
         }
     }
 }

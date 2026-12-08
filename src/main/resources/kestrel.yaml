@@ -29,3 +29,11 @@ auth:
         - "orders-*"
       allowWrite: false
       allowAdmin: false
+
+guard:
+  enabled: true
+  blockWildcardDelete: true
+  maxSearchBodyBytes: 1048576
+  maxFromPlusSize: 10000
+  maxSize: 1000
+  blockLeadingWildcard: true

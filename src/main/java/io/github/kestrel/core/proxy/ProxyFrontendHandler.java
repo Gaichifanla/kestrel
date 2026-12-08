@@ -7,6 +7,8 @@ import io.github.kestrel.core.context.BackendNode;
 import io.github.kestrel.core.context.ProxyContext;
 import io.github.kestrel.filter.DefaultFilterChain;
 import io.github.kestrel.filter.ProxyFilter;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
@@ -14,6 +16,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpRequest;
+import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObject;
@@ -50,6 +53,9 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private BackendNode activeNode;
     private boolean acquiringBackend = false;
     private boolean drainingRejectedRequest = false;
+    private boolean inspectingBody = false;
+    private ProxyContext inspectingContext;
+    private CompositeByteBuf inspectionBuffer;
 
     public ProxyFrontendHandler(List<ProxyFilter> filters, ClusterRegistry clusterRegistry, BackendConnectionPool connectionPool, boolean authEnabled) {
         this.filters = filters;
@@ -72,10 +78,19 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private void handleHttpRequest(ChannelHandlerContext ctx, HttpRequest request) {
         drainingRejectedRequest = false;
         releasePendingContents();
+        releaseInspectionBuffer();
 
         ProxyContext proxyCtx = new ProxyContext(ctx.channel(), request);
 
-        DefaultFilterChain chain = new DefaultFilterChain(filters, this::dispatchToBackend);
+        DefaultFilterChain chain = new DefaultFilterChain(filters, c -> {
+            if (c.isBodyInspectionRequired()) {
+                this.inspectingBody = true;
+                this.inspectingContext = c;
+                this.inspectionBuffer = ctx.alloc().compositeBuffer();
+            } else {
+                dispatchToBackend(c);
+            }
+        });
         chain.next(proxyCtx);
 
         if (proxyCtx.isShortCircuited()) {
@@ -168,6 +183,11 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
             return;
         }
 
+        if (inspectingBody) {
+            handleInspectedContent(ctx, content);
+            return;
+        }
+
         if (acquiringBackend) {
             pendingContents.add((HttpContent) ReferenceCountUtil.retain(content));
             return;
@@ -183,6 +203,43 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
                     ctx.channel().config().setAutoRead(false);
                 }
             }
+        }
+    }
+
+    private void handleInspectedContent(ChannelHandlerContext ctx, HttpContent content) {
+        ByteBuf chunk = content.content();
+        int maxBytes = inspectingContext.getMaxInspectBodyBytes();
+        if (chunk.isReadable()) {
+            if (inspectionBuffer.readableBytes() + chunk.readableBytes() > maxBytes) {
+                ProxyContext rejectedCtx = inspectingContext;
+                releaseInspectionBuffer();
+                if (!(content instanceof LastHttpContent)) {
+                    drainingRejectedRequest = true;
+                }
+                sendError(ctx.channel(), HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE, "Request body exceeds inspection limit (" + maxBytes + " bytes)", HttpUtil.isKeepAlive(rejectedCtx.getRequest()));
+                return;
+            }
+            inspectionBuffer.addComponent(true, chunk.retain());
+        }
+
+        if (content instanceof LastHttpContent) {
+            ProxyContext readyCtx = inspectingContext;
+            CompositeByteBuf fullBody = inspectionBuffer;
+            this.inspectingBody = false;
+            this.inspectingContext = null;
+            this.inspectionBuffer = null;
+
+            readyCtx.runBodyInspectors(fullBody);
+            if (readyCtx.isShortCircuited()) {
+                ReferenceCountUtil.safeRelease(fullBody);
+                HttpResponseStatus status = readyCtx.getRejectStatus() != null ? readyCtx.getRejectStatus() : HttpResponseStatus.FORBIDDEN;
+                String message = readyCtx.getRejectMessage() != null ? readyCtx.getRejectMessage() : "Request rejected by body inspector";
+                sendError(ctx.channel(), status, message, HttpUtil.isKeepAlive(readyCtx.getRequest()));
+                return;
+            }
+
+            pendingContents.add(new DefaultLastHttpContent(fullBody));
+            dispatchToBackend(readyCtx);
         }
     }
 
@@ -203,6 +260,7 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
         releasePendingContents();
+        releaseInspectionBuffer();
         if (outboundChannel != null) {
             Channel ch = outboundChannel;
             BackendNode node = activeNode;
@@ -219,6 +277,7 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
         log.error("Frontend error on channel={}", ctx.channel().remoteAddress(), cause);
         releasePendingContents();
+        releaseInspectionBuffer();
         ctx.close();
     }
 
@@ -237,6 +296,15 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         HttpContent content;
         while ((content = pendingContents.poll()) != null) {
             ReferenceCountUtil.safeRelease(content);
+        }
+    }
+
+    private void releaseInspectionBuffer() {
+        this.inspectingBody = false;
+        this.inspectingContext = null;
+        if (this.inspectionBuffer != null) {
+            ReferenceCountUtil.safeRelease(this.inspectionBuffer);
+            this.inspectionBuffer = null;
         }
     }
 
