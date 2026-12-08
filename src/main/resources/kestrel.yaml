@@ -4,10 +4,28 @@ server:
   bossThreads: 1
   workerThreads: 0 # 0 means Netty default (CPU cores * 2)
 
+defaultCluster: "default"
+
 backend:
-  nodes:
-    - host: "127.0.0.1"
-      port: 9200
   connectTimeoutMs: 3000
   maxConnectionsPerNodePerEventLoop: 16
   maxPendingAcquires: 1024
+
+clusters:
+  default:
+    nodes:
+      - host: "127.0.0.1"
+        port: 9200
+    username: ""
+    password: ""
+
+auth:
+  enabled: false
+  accounts:
+    order-reader:
+      password: "changeme"
+      cluster: "default"
+      allowedIndices:
+        - "orders-*"
+      allowWrite: false
+      allowAdmin: false

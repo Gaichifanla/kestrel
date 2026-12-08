@@ -1,7 +1,8 @@
 package io.github.kestrel.core.proxy;
 
 import io.github.kestrel.core.client.BackendConnectionPool;
-import io.github.kestrel.core.client.RoundRobinLoadBalancer;
+import io.github.kestrel.core.cluster.ClusterRegistry;
+import io.github.kestrel.core.cluster.ClusterTarget;
 import io.github.kestrel.core.context.BackendNode;
 import io.github.kestrel.core.context.ProxyContext;
 import io.github.kestrel.filter.DefaultFilterChain;
@@ -39,8 +40,9 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private static final Logger log = LoggerFactory.getLogger(ProxyFrontendHandler.class);
 
     private final List<ProxyFilter> filters;
-    private final RoundRobinLoadBalancer loadBalancer;
+    private final ClusterRegistry clusterRegistry;
     private final BackendConnectionPool connectionPool;
+    private final boolean authEnabled;
 
     private final Queue<HttpContent> pendingContents = new ArrayDeque<>(4);
 
@@ -49,10 +51,11 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private boolean acquiringBackend = false;
     private boolean drainingRejectedRequest = false;
 
-    public ProxyFrontendHandler(List<ProxyFilter> filters, RoundRobinLoadBalancer loadBalancer, BackendConnectionPool connectionPool) {
+    public ProxyFrontendHandler(List<ProxyFilter> filters, ClusterRegistry clusterRegistry, BackendConnectionPool connectionPool, boolean authEnabled) {
         this.filters = filters;
-        this.loadBalancer = loadBalancer;
+        this.clusterRegistry = clusterRegistry;
         this.connectionPool = connectionPool;
+        this.authEnabled = authEnabled;
     }
 
     @Override
@@ -85,19 +88,25 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
 
     private void dispatchToBackend(ProxyContext proxyCtx) {
         Channel inboundChannel = proxyCtx.getInboundChannel();
-        BackendNode targetNode = proxyCtx.getTargetNode();
-        if (targetNode == null) {
-            targetNode = loadBalancer.select();
-            proxyCtx.setTargetNode(targetNode);
+        ClusterTarget target = proxyCtx.getTarget();
+        if (target == null) {
+            target = clusterRegistry.selectDefaultTarget();
+            proxyCtx.setTarget(target);
         }
+        BackendNode targetNode = target.node();
 
         HttpRequest inboundReq = proxyCtx.getRequest();
         boolean clientKeepAlive = HttpUtil.isKeepAlive(inboundReq);
 
-        // Build clean outbound HttpRequest header (preserving raw headers & updating Host)
+        // Build clean outbound HttpRequest header (preserving raw headers, updating Host & backend credentials)
         DefaultHttpRequest outboundReq = new DefaultHttpRequest(inboundReq.protocolVersion(), inboundReq.method(), inboundReq.uri());
         outboundReq.headers().set(inboundReq.headers());
         outboundReq.headers().set(HttpHeaderNames.HOST, targetNode.address());
+        if (target.hasBackendAuth()) {
+            outboundReq.headers().set(HttpHeaderNames.AUTHORIZATION, target.basicAuthHeader());
+        } else if (authEnabled) {
+            outboundReq.headers().remove(HttpHeaderNames.AUTHORIZATION);
+        }
         HttpUtil.setKeepAlive(outboundReq, true);
 
         // Pause reading further body chunks until the backend channel is ready
@@ -237,6 +246,9 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
         response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=UTF-8");
         response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
+        if (HttpResponseStatus.UNAUTHORIZED.equals(status)) {
+            response.headers().set(HttpHeaderNames.WWW_AUTHENTICATE, "Basic realm=\"kestrel\"");
+        }
         HttpUtil.setKeepAlive(response, keepAlive);
 
         var future = channel.writeAndFlush(response);

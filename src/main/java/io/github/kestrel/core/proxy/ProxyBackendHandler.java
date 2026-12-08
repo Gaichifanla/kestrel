@@ -70,8 +70,10 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
                     future.addListener(ChannelFutureListener.CLOSE);
                 }
                 if (log.isInfoEnabled()) {
+                    String user = proxyContext.getPrincipal() != null ? proxyContext.getPrincipal().username() : "-";
+                    String cluster = proxyContext.getTarget() != null ? proxyContext.getTarget().clusterName() : "-";
                     String costMs = String.format("%.2f", proxyContext.elapsedMillis());
-                    log.info("reqId={} method={} uri={} backend={} status={} costMs={}", proxyContext.getRequestId(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), proxyContext.getTargetNode().address(), responseStatusCode, costMs);
+                    log.info("reqId={} user={} cluster={} backend={} method={} uri={} action={} status={} costMs={}", proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), proxyContext.getDescriptor().action(), responseStatusCode, costMs);
                 }
                 if (!backendKeepAlive) {
                     ctx.channel().close();

@@ -1,12 +1,17 @@
 package io.github.kestrel.config;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class ProxyConfig {
 
     private ServerConfig server = new ServerConfig();
+    private String defaultCluster = "default";
     private BackendConfig backend = new BackendConfig();
+    private Map<String, ClusterConfig> clusters = new LinkedHashMap<>();
+    private AuthConfig auth = new AuthConfig();
 
     public ServerConfig getServer() {
         return server;
@@ -16,12 +21,36 @@ public class ProxyConfig {
         this.server = server;
     }
 
+    public String getDefaultCluster() {
+        return defaultCluster;
+    }
+
+    public void setDefaultCluster(String defaultCluster) {
+        this.defaultCluster = defaultCluster;
+    }
+
     public BackendConfig getBackend() {
         return backend;
     }
 
     public void setBackend(BackendConfig backend) {
         this.backend = backend;
+    }
+
+    public Map<String, ClusterConfig> getClusters() {
+        return clusters;
+    }
+
+    public void setClusters(Map<String, ClusterConfig> clusters) {
+        this.clusters = clusters;
+    }
+
+    public AuthConfig getAuth() {
+        return auth;
+    }
+
+    public void setAuth(AuthConfig auth) {
+        this.auth = auth;
     }
 
     public static class ServerConfig {
@@ -102,6 +131,36 @@ public class ProxyConfig {
         }
     }
 
+    public static class ClusterConfig {
+        private List<NodeConfig> nodes = new ArrayList<>();
+        private String username = "";
+        private String password = "";
+
+        public List<NodeConfig> getNodes() {
+            return nodes;
+        }
+
+        public void setNodes(List<NodeConfig> nodes) {
+            this.nodes = nodes;
+        }
+
+        public String getUsername() {
+            return username;
+        }
+
+        public void setUsername(String username) {
+            this.username = username;
+        }
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+    }
+
     public static class NodeConfig {
         private String host;
         private int port = 9200;
@@ -128,6 +187,75 @@ public class ProxyConfig {
 
         public void setPort(int port) {
             this.port = port;
+        }
+    }
+
+    public static class AuthConfig {
+        private boolean enabled = false;
+        private Map<String, AccountConfig> accounts = new LinkedHashMap<>();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Map<String, AccountConfig> getAccounts() {
+            return accounts;
+        }
+
+        public void setAccounts(Map<String, AccountConfig> accounts) {
+            this.accounts = accounts;
+        }
+    }
+
+    public static class AccountConfig {
+        private String password = "";
+        private String cluster = "default";
+        private List<String> allowedIndices = List.of("*");
+        private boolean allowWrite = true;
+        private boolean allowAdmin = false;
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public String getCluster() {
+            return cluster;
+        }
+
+        public void setCluster(String cluster) {
+            this.cluster = cluster;
+        }
+
+        public List<String> getAllowedIndices() {
+            return allowedIndices;
+        }
+
+        public void setAllowedIndices(List<String> allowedIndices) {
+            this.allowedIndices = allowedIndices;
+        }
+
+        public boolean isAllowWrite() {
+            return allowWrite;
+        }
+
+        public void setAllowWrite(boolean allowWrite) {
+            this.allowWrite = allowWrite;
+        }
+
+        public boolean isAllowAdmin() {
+            return allowAdmin;
+        }
+
+        public void setAllowAdmin(boolean allowAdmin) {
+            this.allowAdmin = allowAdmin;
         }
     }
 }

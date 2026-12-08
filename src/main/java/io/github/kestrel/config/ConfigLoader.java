@@ -44,8 +44,13 @@ public final class ConfigLoader {
     }
 
     private static ProxyConfig validate(ProxyConfig config) {
-        if (config == null || config.getBackend() == null || config.getBackend().getNodes().isEmpty()) {
-            throw new IllegalArgumentException("At least one backend Elasticsearch node must be configured.");
+        if (config == null) {
+            throw new IllegalArgumentException("ProxyConfig must not be null.");
+        }
+        boolean hasClusters = config.getClusters() != null && !config.getClusters().isEmpty();
+        boolean hasLegacyNodes = config.getBackend() != null && !config.getBackend().getNodes().isEmpty();
+        if (!hasClusters && !hasLegacyNodes) {
+            throw new IllegalArgumentException("At least one Elasticsearch cluster or backend node must be configured.");
         }
         return config;
     }

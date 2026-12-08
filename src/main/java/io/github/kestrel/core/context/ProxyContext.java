@@ -1,7 +1,9 @@
 package io.github.kestrel.core.context;
 
-import io.github.kestrel.protocol.RequestDescriptor;
+import io.github.kestrel.core.auth.AccountPrincipal;
+import io.github.kestrel.core.cluster.ClusterTarget;
 import io.github.kestrel.protocol.RequestClassifier;
+import io.github.kestrel.protocol.RequestDescriptor;
 import io.netty.channel.Channel;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -24,7 +26,9 @@ public class ProxyContext {
     private final long startTimeNanos;
     private final Map<String, Object> attributes = new HashMap<>(4);
 
-    private BackendNode targetNode;
+    private AccountPrincipal principal;
+    private String targetCluster;
+    private ClusterTarget target;
     private boolean shortCircuited;
     private HttpResponseStatus rejectStatus;
     private String rejectMessage;
@@ -49,7 +53,7 @@ public class ProxyContext {
         return request;
     }
 
-    public RequestDescriptor getRequestDescriptor() {
+    public RequestDescriptor getDescriptor() {
         return descriptor;
     }
 
@@ -61,12 +65,32 @@ public class ProxyContext {
         return (System.nanoTime() - startTimeNanos) / 1_000_000.0;
     }
 
-    public BackendNode getTargetNode() {
-        return targetNode;
+    public AccountPrincipal getPrincipal() {
+        return principal;
     }
 
-    public void setTargetNode(BackendNode targetNode) {
-        this.targetNode = targetNode;
+    public void setPrincipal(AccountPrincipal principal) {
+        this.principal = principal;
+    }
+
+    public String getTargetCluster() {
+        return targetCluster;
+    }
+
+    public void setTargetCluster(String targetCluster) {
+        this.targetCluster = targetCluster;
+    }
+
+    public ClusterTarget getTarget() {
+        return target;
+    }
+
+    public void setTarget(ClusterTarget target) {
+        this.target = target;
+    }
+
+    public BackendNode getTargetNode() {
+        return target != null ? target.node() : null;
     }
 
     public void reject(HttpResponseStatus status, String message) {

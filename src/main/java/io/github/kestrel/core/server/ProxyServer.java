@@ -2,10 +2,11 @@ package io.github.kestrel.core.server;
 
 import io.github.kestrel.config.ProxyConfig;
 import io.github.kestrel.core.client.BackendConnectionPool;
-import io.github.kestrel.core.client.RoundRobinLoadBalancer;
-import io.github.kestrel.core.context.BackendNode;
+import io.github.kestrel.core.cluster.ClusterRegistry;
 import io.github.kestrel.core.proxy.ProxyFrontendHandler;
 import io.github.kestrel.filter.ProxyFilter;
+import io.github.kestrel.filter.builtin.BasicAuthFilter;
+import io.github.kestrel.filter.builtin.ClusterRouteFilter;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
@@ -19,6 +20,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 public class ProxyServer {
@@ -26,26 +29,25 @@ public class ProxyServer {
     private static final Logger log = LoggerFactory.getLogger(ProxyServer.class);
 
     private final ProxyConfig config;
-    private final List<ProxyFilter> filters;
+    private final List<ProxyFilter> spiFilters;
 
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     private BackendConnectionPool connectionPool;
     private Channel serverChannel;
 
-    public ProxyServer(ProxyConfig config, List<ProxyFilter> filters) {
+    public ProxyServer(ProxyConfig config, List<ProxyFilter> spiFilters) {
         this.config = config;
-        this.filters = List.copyOf(filters);
+        this.spiFilters = List.copyOf(spiFilters);
     }
 
     public void start() throws InterruptedException {
         ProxyConfig.ServerConfig serverCfg = config.getServer();
-        List<BackendNode> nodes = config.getBackend().getNodes().stream()
-                .map(n -> new BackendNode(n.getHost(), n.getPort()))
-                .toList();
-
-        RoundRobinLoadBalancer loadBalancer = new RoundRobinLoadBalancer(nodes);
+        ClusterRegistry clusterRegistry = new ClusterRegistry(config);
         this.connectionPool = new BackendConnectionPool(config.getBackend());
+
+        List<ProxyFilter> assembledFilters = assembleFilters(clusterRegistry);
+        boolean authEnabled = config.getAuth() != null && config.getAuth().isEnabled();
 
         this.bossGroup = new NioEventLoopGroup(serverCfg.getBossThreads());
         this.workerGroup = serverCfg.getWorkerThreads() > 0 ? new NioEventLoopGroup(serverCfg.getWorkerThreads()) : new NioEventLoopGroup();
@@ -61,13 +63,21 @@ public class ProxyServer {
                     protected void initChannel(SocketChannel ch) {
                         ch.pipeline()
                                 .addLast("http-server-codec", new HttpServerCodec())
-                                .addLast("proxy-frontend", new ProxyFrontendHandler(filters, loadBalancer, connectionPool));
+                                .addLast("proxy-frontend", new ProxyFrontendHandler(assembledFilters, clusterRegistry, connectionPool, authEnabled));
                     }
                 });
 
         this.serverChannel = bootstrap.bind(serverCfg.getHost(), serverCfg.getPort()).sync().channel();
-        List<String> backendAddresses = nodes.stream().map(BackendNode::address).toList();
-        log.info("kestrel started on {}:{} -> backends={}", serverCfg.getHost(), getBoundPort(), backendAddresses);
+        log.info("kestrel started on {}:{} authEnabled={} clusters={}", serverCfg.getHost(), getBoundPort(), authEnabled, clusterRegistry.describeClusters());
+    }
+
+    private List<ProxyFilter> assembleFilters(ClusterRegistry clusterRegistry) {
+        List<ProxyFilter> all = new ArrayList<>(spiFilters.size() + 2);
+        all.add(new BasicAuthFilter(config.getAuth()));
+        all.add(new ClusterRouteFilter(clusterRegistry));
+        all.addAll(spiFilters);
+        all.sort(Comparator.comparingInt(ProxyFilter::order));
+        return List.copyOf(all);
     }
 
     public int getBoundPort() {
