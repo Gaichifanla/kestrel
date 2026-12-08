@@ -43,13 +43,21 @@ public class SlowQueryAuditor {
         this.workerThread.start();
     }
 
-    public boolean recordIfSlow(SlowQueryEvent event) {
-        if (thresholdMs <= 0 || event.costMs() < thresholdMs) {
-            return false;
-        }
+    public boolean isSlow(double costMs) {
+        return thresholdMs > 0 && costMs >= thresholdMs;
+    }
+
+    public void record(SlowQueryEvent event) {
         if (!queue.offer(event)) {
             droppedCount.increment();
         }
+    }
+
+    public boolean recordIfSlow(SlowQueryEvent event) {
+        if (!isSlow(event.costMs())) {
+            return false;
+        }
+        record(event);
         return true;
     }
 

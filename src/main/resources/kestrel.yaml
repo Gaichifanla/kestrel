@@ -8,8 +8,11 @@ defaultCluster: "default"
 
 backend:
   connectTimeoutMs: 3000
+  readTimeoutMs: 30000
   maxConnectionsPerNodePerEventLoop: 16
   maxPendingAcquires: 1024
+  maxTotalBufferedBytes: 67108864
+  clientIdleTimeoutSeconds: 120
 
 clusters:
   default:
@@ -29,6 +32,7 @@ auth:
         - "orders-*"
       allowWrite: false
       allowAdmin: false
+      allowMonitor: false
 
 guard:
   enabled: true

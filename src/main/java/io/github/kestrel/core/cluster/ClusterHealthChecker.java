@@ -16,6 +16,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +36,7 @@ public class ClusterHealthChecker {
     private final ProxyConfig.HealthCheckConfig config;
     private final HttpClient httpClient;
     private final Map<String, Integer> failureCounts = new ConcurrentHashMap<>();
+    private final ExecutorService probeExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private ScheduledExecutorService scheduler;
 
     public ClusterHealthChecker(ClusterRegistry clusterRegistry, ProxyMetrics metrics, ProxyConfig.HealthCheckConfig config) {
@@ -67,7 +69,7 @@ public class ClusterHealthChecker {
     public void probeAll() {
         for (ClusterRegistry.ClusterEntry cluster : clusterRegistry.allClusters()) {
             for (BackendNode node : cluster.loadBalancer().getNodes()) {
-                probeNode(cluster, node);
+                probeExecutor.submit(() -> probeNode(cluster, node));
             }
         }
     }
@@ -143,5 +145,6 @@ public class ClusterHealthChecker {
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
+        probeExecutor.shutdownNow();
     }
 }

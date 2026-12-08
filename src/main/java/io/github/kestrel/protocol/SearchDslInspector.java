@@ -8,6 +8,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Optional;
 
 /**
@@ -30,8 +31,8 @@ public final class SearchDslInspector {
         if (body == null || !body.isReadable()) {
             return Optional.empty();
         }
-        ByteBuf slice = body.duplicate();
-        try (JsonParser parser = JSON_FACTORY.createParser(new ByteBufInputStream(slice))) {
+        InputStream in = new ByteBufInputStream(body.duplicate());
+        try (JsonParser parser = JSON_FACTORY.createParser(in)) {
             return scanTokens(parser, cfg);
         } catch (IOException e) {
             // Let Elasticsearch report syntax errors for malformed JSON
@@ -41,8 +42,8 @@ public final class SearchDslInspector {
 
     private static Optional<String> scanTokens(JsonParser parser, ProxyConfig.GuardConfig cfg) throws IOException {
         int depth = 0;
-        int from = 0;
-        int size = 10;
+        long from = 0;
+        long size = 10;
         boolean hasFrom = false;
         boolean hasSize = false;
 
@@ -62,11 +63,10 @@ public final class SearchDslInspector {
 
             String fieldName = parser.currentName();
 
-            // Top-level pagination checks: from & size
             if (depth == 1 && "from".equals(fieldName)) {
                 JsonToken valToken = parser.nextToken();
                 if (valToken != null && valToken.isNumeric()) {
-                    from = parser.getIntValue();
+                    from = readSafeLong(parser);
                     hasFrom = true;
                     Optional<String> violation = checkPagination(from, size, hasFrom, hasSize, cfg);
                     if (violation.isPresent()) {
@@ -79,7 +79,7 @@ public final class SearchDslInspector {
             if (depth == 1 && "size".equals(fieldName)) {
                 JsonToken valToken = parser.nextToken();
                 if (valToken != null && valToken.isNumeric()) {
-                    size = parser.getIntValue();
+                    size = readSafeLong(parser);
                     hasSize = true;
                     Optional<String> violation = checkPagination(from, size, hasFrom, hasSize, cfg);
                     if (violation.isPresent()) {
@@ -89,7 +89,6 @@ public final class SearchDslInspector {
                 continue;
             }
 
-            // Deep check: leading wildcard inside "wildcard" query clause
             if (cfg.isBlockLeadingWildcard() && "wildcard".equals(fieldName)) {
                 Optional<String> violation = inspectWildcardClause(parser);
                 if (violation.isPresent()) {
@@ -100,12 +99,25 @@ public final class SearchDslInspector {
         return Optional.empty();
     }
 
-    private static Optional<String> checkPagination(int from, int size, boolean hasFrom, boolean hasSize, ProxyConfig.GuardConfig cfg) {
+    private static long readSafeLong(JsonParser parser) {
+        try {
+            return parser.getLongValue();
+        } catch (IOException e) {
+            // Numeric value overflows long (e.g. 99999999999999999999) -> treat as exceeding any limit
+            return Long.MAX_VALUE / 2;
+        }
+    }
+
+    private static Optional<String> checkPagination(long from, long size, boolean hasFrom, boolean hasSize, ProxyConfig.GuardConfig cfg) {
         if (hasSize && cfg.getMaxSize() > 0 && size > cfg.getMaxSize()) {
             return Optional.of("Search 'size' (" + size + ") exceeds maximum allowed limit (" + cfg.getMaxSize() + ")");
         }
-        if ((hasFrom || hasSize) && cfg.getMaxFromPlusSize() > 0 && ((long) from + size) > cfg.getMaxFromPlusSize()) {
-            return Optional.of("Deep pagination blocked: 'from + size' (" + ((long) from + size) + ") exceeds limit (" + cfg.getMaxFromPlusSize() + ")");
+        if ((hasFrom || hasSize) && cfg.getMaxFromPlusSize() > 0) {
+            boolean overflow = from > 0 && size > Long.MAX_VALUE - from;
+            long window = overflow ? Long.MAX_VALUE : from + size;
+            if (window > cfg.getMaxFromPlusSize()) {
+                return Optional.of("Deep pagination blocked: 'from + size' (" + window + ") exceeds limit (" + cfg.getMaxFromPlusSize() + ")");
+            }
         }
         return Optional.empty();
     }

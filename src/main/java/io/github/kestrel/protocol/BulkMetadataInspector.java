@@ -8,6 +8,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufInputStream;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Optional;
 
 /**
@@ -78,8 +79,8 @@ public final class BulkMetadataInspector {
     }
 
     private static BulkActionMeta parseActionLine(ByteBuf buf, int offset, int length) {
-        ByteBuf lineSlice = buf.slice(offset, length);
-        try (JsonParser parser = JSON_FACTORY.createParser(new ByteBufInputStream(lineSlice))) {
+        InputStream in = new ByteBufInputStream(buf.slice(offset, length));
+        try (JsonParser parser = JSON_FACTORY.createParser(in)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 return null;
             }

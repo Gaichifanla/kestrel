@@ -3,29 +3,27 @@ package io.github.kestrel.core.proxy;
 import io.github.kestrel.core.context.ProxyContext;
 import io.github.kestrel.observability.ProxyMetrics;
 import io.github.kestrel.observability.SlowQueryAuditor;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
-import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
-import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObject;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpUtil;
-import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.ScheduledFuture;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Streams HTTP responses from a backend Elasticsearch node back to the client channel
- * with backpressure control, then returns the backend channel to the pool.
+ * with backpressure control, read timeout enforcement, 1xx handling, and safe pool release.
  */
 public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject> {
 
@@ -34,21 +32,37 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
 
     private final ProxyContext proxyContext;
     private final boolean clientKeepAlive;
+    private final int readTimeoutMs;
     private final ProxyMetrics metrics;
     private final SlowQueryAuditor slowQueryAuditor;
     private final Runnable onCompleted;
 
+    private ScheduledFuture<?> readTimeoutFuture;
     private boolean backendKeepAlive = true;
     private int responseStatusCode = -1;
     private boolean responseStarted = false;
+    private boolean ignoringInformational = false;
+    private boolean requestFullySent = false;
     private boolean completed = false;
 
-    public ProxyBackendHandler(ProxyContext proxyContext, boolean clientKeepAlive, ProxyMetrics metrics, SlowQueryAuditor slowQueryAuditor, Runnable onCompleted) {
+    public ProxyBackendHandler(ProxyContext proxyContext, boolean clientKeepAlive, int readTimeoutMs, ProxyMetrics metrics, SlowQueryAuditor slowQueryAuditor, Runnable onCompleted) {
         this.proxyContext = proxyContext;
         this.clientKeepAlive = clientKeepAlive;
+        this.readTimeoutMs = readTimeoutMs;
         this.metrics = metrics;
         this.slowQueryAuditor = slowQueryAuditor;
         this.onCompleted = onCompleted;
+    }
+
+    public void markRequestFullySent() {
+        this.requestFullySent = true;
+    }
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) {
+        if (readTimeoutMs > 0) {
+            this.readTimeoutFuture = ctx.executor().schedule(() -> onReadTimeout(ctx), readTimeoutMs, TimeUnit.MILLISECONDS);
+        }
     }
 
     @Override
@@ -61,41 +75,37 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
         }
 
         if (msg instanceof HttpResponse response) {
+            // Skip 1xx informational responses (e.g. 100 Continue) without completing or releasing the backend channel
+            if (response.status().codeClass() == HttpStatusClass.INFORMATIONAL) {
+                ignoringInformational = true;
+                return;
+            }
+            ignoringInformational = false;
             responseStarted = true;
             responseStatusCode = response.status().code();
             backendKeepAlive = HttpUtil.isKeepAlive(response);
+            HopByHopHeaders.strip(response.headers());
             HttpUtil.setKeepAlive(response, clientKeepAlive);
             inboundChannel.write(ReferenceCountUtil.retain(response));
         }
 
         if (msg instanceof HttpContent content) {
+            if (ignoringInformational) {
+                if (content instanceof LastHttpContent) {
+                    ignoringInformational = false;
+                }
+                return;
+            }
+
             boolean isLast = content instanceof LastHttpContent;
             if (isLast) {
                 var future = inboundChannel.writeAndFlush(ReferenceCountUtil.retain(content));
-                if (!clientKeepAlive) {
+                if (!clientKeepAlive || !requestFullySent) {
                     future.addListener(ChannelFutureListener.CLOSE);
                 }
-                double elapsedMs = proxyContext.elapsedMillis();
-                String user = proxyContext.getPrincipal() != null ? proxyContext.getPrincipal().username() : "-";
-                String cluster = proxyContext.getTarget() != null ? proxyContext.getTarget().clusterName() : "-";
-                String action = proxyContext.getDescriptor().action().name();
-
-                if (metrics != null) {
-                    metrics.recordRequest(cluster, action, responseStatusCode, elapsedMs);
-                }
-                if (slowQueryAuditor != null) {
-                    boolean isSlow = slowQueryAuditor.recordIfSlow(new SlowQueryAuditor.SlowQueryEvent(
-                            proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(),
-                            proxyContext.getRequest().method().name(), proxyContext.getRequest().uri(), action, responseStatusCode, elapsedMs));
-                    if (isSlow && metrics != null) {
-                        metrics.recordSlowQuery(cluster);
-                    }
-                }
-                if (log.isInfoEnabled()) {
-                    String costMs = String.format("%.2f", elapsedMs);
-                    log.info("reqId={} user={} cluster={} backend={} method={} uri={} action={} status={} costMs={}", proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), action, responseStatusCode, costMs);
-                }
-                if (!backendKeepAlive) {
+                recordObservability();
+                // Do not return a half-sent connection to the pool on early backend response
+                if (!backendKeepAlive || !requestFullySent) {
                     ctx.channel().close();
                 }
                 finishOnce(ctx);
@@ -130,7 +140,8 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
             Channel inboundChannel = proxyContext.getInboundChannel();
             if (inboundChannel.isActive()) {
                 if (!responseStarted) {
-                    sendBadGateway(inboundChannel, "Backend Elasticsearch connection closed unexpectedly");
+                    recordRejectMetric(HttpResponseStatus.BAD_GATEWAY);
+                    ErrorResponses.send(inboundChannel, HttpResponseStatus.BAD_GATEWAY, "Backend Elasticsearch connection closed unexpectedly", false);
                 } else {
                     inboundChannel.close();
                 }
@@ -147,7 +158,8 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
             Channel inboundChannel = proxyContext.getInboundChannel();
             if (inboundChannel.isActive()) {
                 if (!responseStarted) {
-                    sendBadGateway(inboundChannel, "Backend error: " + cause.getMessage());
+                    recordRejectMetric(HttpResponseStatus.BAD_GATEWAY);
+                    ErrorResponses.send(inboundChannel, HttpResponseStatus.BAD_GATEWAY, "Backend error: " + cause.getMessage(), false);
                 } else {
                     inboundChannel.close();
                 }
@@ -156,24 +168,67 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
         }
     }
 
+    private void onReadTimeout(ChannelHandlerContext ctx) {
+        if (completed) {
+            return;
+        }
+        log.warn("Backend read timeout ({}ms) for reqId={} backend={} uri={}", readTimeoutMs, proxyContext.getRequestId(), proxyContext.getTargetNode().address(), proxyContext.getRequest().uri());
+        ctx.channel().close();
+        Channel inboundChannel = proxyContext.getInboundChannel();
+        if (inboundChannel.isActive()) {
+            if (!responseStarted) {
+                recordRejectMetric(HttpResponseStatus.GATEWAY_TIMEOUT);
+                ErrorResponses.send(inboundChannel, HttpResponseStatus.GATEWAY_TIMEOUT, "Backend Elasticsearch timed out after " + readTimeoutMs + "ms", false);
+            } else {
+                inboundChannel.close();
+            }
+        }
+        finishOnce(ctx);
+    }
+
+    private void recordObservability() {
+        double elapsedMs = proxyContext.elapsedMillis();
+        String cluster = proxyContext.getTarget() != null ? proxyContext.getTarget().clusterName() : "-";
+        String action = proxyContext.getDescriptor().action().name();
+
+        if (metrics != null) {
+            metrics.recordRequest(cluster, action, responseStatusCode, elapsedMs);
+        }
+        if (slowQueryAuditor != null && slowQueryAuditor.isSlow(elapsedMs)) {
+            String user = proxyContext.getPrincipal() != null ? proxyContext.getPrincipal().username() : "-";
+            slowQueryAuditor.record(new SlowQueryAuditor.SlowQueryEvent(
+                    proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(),
+                    proxyContext.getRequest().method().name(), proxyContext.getRequest().uri(), action, responseStatusCode, elapsedMs));
+            if (metrics != null) {
+                metrics.recordSlowQuery(cluster);
+            }
+        }
+        if (log.isDebugEnabled()) {
+            String user = proxyContext.getPrincipal() != null ? proxyContext.getPrincipal().username() : "-";
+            String costMs = String.format("%.2f", elapsedMs);
+            log.debug("reqId={} user={} cluster={} backend={} method={} uri={} action={} status={} costMs={}", proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), action, responseStatusCode, costMs);
+        }
+    }
+
+    private void recordRejectMetric(HttpResponseStatus status) {
+        if (metrics != null) {
+            metrics.recordRejected(status.code());
+        }
+    }
+
     private void finishOnce(ChannelHandlerContext ctx) {
         if (completed) {
             return;
         }
         completed = true;
+        if (readTimeoutFuture != null) {
+            readTimeoutFuture.cancel(false);
+            readTimeoutFuture = null;
+        }
         ctx.channel().config().setAutoRead(true);
         if (ctx.pipeline().get(HANDLER_NAME) != null) {
             ctx.pipeline().remove(HANDLER_NAME);
         }
         onCompleted.run();
-    }
-
-    private void sendBadGateway(Channel inboundChannel, String message) {
-        String body = "{\"error\":\"bad_gateway\",\"reason\":\"" + message.replace("\"", "'") + "\"}";
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        DefaultFullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY, Unpooled.wrappedBuffer(bytes));
-        resp.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=UTF-8");
-        resp.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
-        inboundChannel.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
     }
 }

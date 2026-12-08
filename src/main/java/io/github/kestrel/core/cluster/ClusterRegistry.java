@@ -1,10 +1,13 @@
 package io.github.kestrel.core.cluster;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.kestrel.config.ProxyConfig;
 import io.github.kestrel.core.client.RoundRobinLoadBalancer;
 import io.github.kestrel.core.context.BackendNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
@@ -50,6 +53,8 @@ public class ClusterRegistry {
             this.detectedVersion = detectedVersion;
         }
     }
+
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
     private final String defaultCluster;
     private final Map<String, ClusterEntry> clusters;
@@ -106,28 +111,41 @@ public class ClusterRegistry {
         return summary;
     }
 
-    public String toHealthJson() {
-        StringBuilder sb = new StringBuilder(256);
-        sb.append("{\"status\":\"UP\",\"clusters\":{");
-        boolean firstCluster = true;
+    public boolean isAnyNodeHealthy() {
         for (ClusterEntry entry : clusters.values()) {
-            if (!firstCluster) {
-                sb.append(',');
-            }
-            firstCluster = false;
-            sb.append('"').append(entry.name()).append("\":{\"version\":\"").append(entry.detectedVersion()).append("\",\"nodes\":[");
-            boolean firstNode = true;
             for (BackendNode node : entry.loadBalancer().getNodes()) {
-                if (!firstNode) {
-                    sb.append(',');
+                if (entry.loadBalancer().isHealthy(node)) {
+                    return true;
                 }
-                firstNode = false;
-                sb.append("{\"address\":\"").append(node.address()).append("\",\"healthy\":").append(entry.loadBalancer().isHealthy(node)).append('}');
             }
-            sb.append("]}");
         }
-        sb.append("}}");
-        return sb.toString();
+        return false;
+    }
+
+    public String toHealthJson() {
+        Map<String, Object> clusterDetails = new LinkedHashMap<>();
+        for (ClusterEntry entry : clusters.values()) {
+            List<Map<String, Object>> nodeList = new ArrayList<>();
+            for (BackendNode node : entry.loadBalancer().getNodes()) {
+                Map<String, Object> n = new LinkedHashMap<>(2);
+                n.put("address", node.address());
+                n.put("healthy", entry.loadBalancer().isHealthy(node));
+                nodeList.add(n);
+            }
+            Map<String, Object> c = new LinkedHashMap<>(2);
+            c.put("version", entry.detectedVersion());
+            c.put("nodes", nodeList);
+            clusterDetails.put(entry.name(), c);
+        }
+
+        Map<String, Object> root = new LinkedHashMap<>(2);
+        root.put("status", isAnyNodeHealthy() ? "UP" : "DOWN");
+        root.put("clusters", clusterDetails);
+        try {
+            return JSON_MAPPER.writeValueAsString(root);
+        } catch (JsonProcessingException e) {
+            return "{\"status\":\"UP\"}";
+        }
     }
 
     private static String encodeBasicAuth(String username, String password) {

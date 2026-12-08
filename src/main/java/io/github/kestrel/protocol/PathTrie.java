@@ -1,5 +1,7 @@
 package io.github.kestrel.protocol;
 
+import io.netty.handler.codec.http.QueryStringDecoder;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -119,15 +121,26 @@ public class PathTrie<T> {
         for (int i = start; i < end; i++) {
             if (path.charAt(i) == '/') {
                 if (i > segStart) {
-                    parts[partIdx++] = path.substring(segStart, i);
+                    parts[partIdx++] = decodeSegment(path.substring(segStart, i));
                 }
                 segStart = i + 1;
             }
         }
         if (segStart < end) {
-            parts[partIdx] = path.substring(segStart, end);
+            parts[partIdx] = decodeSegment(path.substring(segStart, end));
         }
         return parts;
+    }
+
+    private static String decodeSegment(String raw) {
+        if (raw.indexOf('%') < 0) {
+            return raw;
+        }
+        try {
+            return QueryStringDecoder.decodeComponent(raw);
+        } catch (IllegalArgumentException e) {
+            return raw;
+        }
     }
 
     private static final class Node<T> {

@@ -122,8 +122,11 @@ public class ProxyConfig {
     public static class BackendConfig {
         private List<NodeConfig> nodes = new ArrayList<>();
         private int connectTimeoutMs = 3000;
+        private int readTimeoutMs = 30000;
         private int maxConnectionsPerNodePerEventLoop = 16;
         private int maxPendingAcquires = 1024;
+        private long maxTotalBufferedBytes = 64L * 1024 * 1024;
+        private int clientIdleTimeoutSeconds = 120;
 
         public List<NodeConfig> getNodes() {
             return nodes;
@@ -139,6 +142,30 @@ public class ProxyConfig {
 
         public void setConnectTimeoutMs(int connectTimeoutMs) {
             this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        public int getReadTimeoutMs() {
+            return readTimeoutMs;
+        }
+
+        public void setReadTimeoutMs(int readTimeoutMs) {
+            this.readTimeoutMs = readTimeoutMs;
+        }
+
+        public long getMaxTotalBufferedBytes() {
+            return maxTotalBufferedBytes;
+        }
+
+        public void setMaxTotalBufferedBytes(long maxTotalBufferedBytes) {
+            this.maxTotalBufferedBytes = maxTotalBufferedBytes;
+        }
+
+        public int getClientIdleTimeoutSeconds() {
+            return clientIdleTimeoutSeconds;
+        }
+
+        public void setClientIdleTimeoutSeconds(int clientIdleTimeoutSeconds) {
+            this.clientIdleTimeoutSeconds = clientIdleTimeoutSeconds;
         }
 
         public int getMaxConnectionsPerNodePerEventLoop() {
@@ -244,6 +271,7 @@ public class ProxyConfig {
         private List<String> allowedIndices = List.of("*");
         private boolean allowWrite = true;
         private boolean allowAdmin = false;
+        private boolean allowMonitor = false;
 
         public String getPassword() {
             return password;
@@ -283,6 +311,14 @@ public class ProxyConfig {
 
         public void setAllowAdmin(boolean allowAdmin) {
             this.allowAdmin = allowAdmin;
+        }
+
+        public boolean isAllowMonitor() {
+            return allowMonitor;
+        }
+
+        public void setAllowMonitor(boolean allowMonitor) {
+            this.allowMonitor = allowMonitor;
         }
     }
 

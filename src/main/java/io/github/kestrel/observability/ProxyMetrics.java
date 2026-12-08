@@ -90,8 +90,8 @@ public class ProxyMetrics {
         sb.append("# TYPE kestrel_requests_total counter\n");
         for (var entry : requestCounts.entrySet()) {
             RequestKey k = entry.getKey();
-            sb.append("kestrel_requests_total{cluster=\"").append(k.cluster())
-                    .append("\",action=\"").append(k.action())
+            sb.append("kestrel_requests_total{cluster=\"").append(escapeLabel(k.cluster()))
+                    .append("\",action=\"").append(escapeLabel(k.action()))
                     .append("\",status=\"").append(k.status())
                     .append("\"} ").append(entry.getValue().sum()).append('\n');
         }
@@ -106,7 +106,7 @@ public class ProxyMetrics {
         sb.append("# HELP kestrel_slow_queries_total Total slow queries exceeding threshold\n");
         sb.append("# TYPE kestrel_slow_queries_total counter\n");
         for (var entry : slowQueryCounts.entrySet()) {
-            sb.append("kestrel_slow_queries_total{cluster=\"").append(entry.getKey())
+            sb.append("kestrel_slow_queries_total{cluster=\"").append(escapeLabel(entry.getKey()))
                     .append("\"} ").append(entry.getValue().sum()).append('\n');
         }
 
@@ -115,21 +115,23 @@ public class ProxyMetrics {
         for (var entry : latencyHistograms.entrySet()) {
             LatencyKey k = entry.getKey();
             LatencyHistogram h = entry.getValue();
+            String c = escapeLabel(k.cluster());
+            String a = escapeLabel(k.action());
             for (int i = 0; i < LATENCY_BUCKETS_MS.length; i++) {
-                sb.append("kestrel_request_duration_ms_bucket{cluster=\"").append(k.cluster())
-                        .append("\",action=\"").append(k.action())
+                sb.append("kestrel_request_duration_ms_bucket{cluster=\"").append(c)
+                        .append("\",action=\"").append(a)
                         .append("\",le=\"").append(LATENCY_BUCKETS_MS[i])
                         .append("\"} ").append(h.bucketCounts[i].sum()).append('\n');
             }
-            sb.append("kestrel_request_duration_ms_bucket{cluster=\"").append(k.cluster())
-                    .append("\",action=\"").append(k.action())
+            sb.append("kestrel_request_duration_ms_bucket{cluster=\"").append(c)
+                    .append("\",action=\"").append(a)
                     .append("\",le=\"+Inf\"} ").append(h.bucketCounts[LATENCY_BUCKETS_MS.length].sum()).append('\n');
             double sumMs = h.totalMicros.sum() / 1000.0;
-            sb.append("kestrel_request_duration_ms_sum{cluster=\"").append(k.cluster())
-                    .append("\",action=\"").append(k.action())
+            sb.append("kestrel_request_duration_ms_sum{cluster=\"").append(c)
+                    .append("\",action=\"").append(a)
                     .append("\"} ").append(String.format("%.3f", sumMs)).append('\n');
-            sb.append("kestrel_request_duration_ms_count{cluster=\"").append(k.cluster())
-                    .append("\",action=\"").append(k.action())
+            sb.append("kestrel_request_duration_ms_count{cluster=\"").append(c)
+                    .append("\",action=\"").append(a)
                     .append("\"} ").append(h.totalCount.sum()).append('\n');
         }
 
@@ -137,11 +139,18 @@ public class ProxyMetrics {
         sb.append("# TYPE kestrel_backend_node_up gauge\n");
         for (var entry : backendNodeHealth.entrySet()) {
             NodeKey k = entry.getKey();
-            sb.append("kestrel_backend_node_up{cluster=\"").append(k.cluster())
-                    .append("\",node=\"").append(k.node())
+            sb.append("kestrel_backend_node_up{cluster=\"").append(escapeLabel(k.cluster()))
+                    .append("\",node=\"").append(escapeLabel(k.node()))
                     .append("\"} ").append(Boolean.TRUE.equals(entry.getValue()) ? 1 : 0).append('\n');
         }
 
         return sb.toString();
+    }
+
+    private static String escapeLabel(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
     }
 }

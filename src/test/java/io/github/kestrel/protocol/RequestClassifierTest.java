@@ -132,4 +132,17 @@ class RequestClassifierTest {
         RequestDescriptor ccrFollow = RequestClassifier.classify(HttpMethod.PUT, "/_ccr/auto_follow/pattern1");
         assertEquals(RestAction.CLUSTER_WRITE, ccrFollow.action());
     }
+
+    @Test
+    void shouldDecodePercentEncodedWildcardsAndCommas() {
+        RequestDescriptor encodedStar = RequestClassifier.classify(HttpMethod.DELETE, "/%2A");
+        assertEquals(RestAction.INDEX_WRITE, encodedStar.action());
+        assertTrue(encodedStar.wildcardIndex());
+        assertEquals(List.of("*"), encodedStar.indices());
+
+        RequestDescriptor encodedComma = RequestClassifier.classify(HttpMethod.GET, "/orders%2Clogs-*/_search");
+        assertEquals(RestAction.SEARCH, encodedComma.action());
+        assertTrue(encodedComma.wildcardIndex());
+        assertEquals(List.of("orders", "logs-*"), encodedComma.indices());
+    }
 }

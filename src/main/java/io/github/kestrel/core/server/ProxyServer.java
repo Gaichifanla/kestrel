@@ -4,6 +4,7 @@ import io.github.kestrel.config.ProxyConfig;
 import io.github.kestrel.core.client.BackendConnectionPool;
 import io.github.kestrel.core.cluster.ClusterHealthChecker;
 import io.github.kestrel.core.cluster.ClusterRegistry;
+import io.github.kestrel.core.proxy.GlobalBufferLimiter;
 import io.github.kestrel.core.proxy.ProxyFrontendHandler;
 import io.github.kestrel.filter.ProxyFilter;
 import io.github.kestrel.filter.builtin.BasicAuthFilter;
@@ -21,6 +22,8 @@ import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.HttpServerExpectContinueHandler;
+import io.netty.handler.timeout.IdleStateHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,6 +31,7 @@ import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 public class ProxyServer {
 
@@ -51,8 +55,9 @@ public class ProxyServer {
 
     public void start() throws InterruptedException {
         ProxyConfig.ServerConfig serverCfg = config.getServer();
+        ProxyConfig.BackendConfig backendCfg = config.getBackend();
         ClusterRegistry clusterRegistry = new ClusterRegistry(config);
-        this.connectionPool = new BackendConnectionPool(config.getBackend());
+        this.connectionPool = new BackendConnectionPool(backendCfg);
         this.metrics = new ProxyMetrics();
 
         ProxyConfig.ObservabilityConfig obsCfg = config.getObservability() != null ? config.getObservability() : new ProxyConfig.ObservabilityConfig();
@@ -60,9 +65,13 @@ public class ProxyServer {
         this.healthChecker = new ClusterHealthChecker(clusterRegistry, metrics, config.getHealthCheck());
         this.healthChecker.start();
 
-        List<ProxyFilter> assembledFilters = assembleFilters(clusterRegistry);
+        BasicAuthFilter authFilter = new BasicAuthFilter(config.getAuth());
+        List<ProxyFilter> assembledFilters = assembleFilters(authFilter, clusterRegistry);
+        GlobalBufferLimiter bufferLimiter = new GlobalBufferLimiter(backendCfg.getMaxTotalBufferedBytes());
         boolean authEnabled = config.getAuth() != null && config.getAuth().isEnabled();
         boolean metricsEnabled = obsCfg.isMetricsEnabled();
+        int readTimeoutMs = backendCfg.getReadTimeoutMs();
+        int clientIdleSec = backendCfg.getClientIdleTimeoutSeconds();
 
         this.bossGroup = new NioEventLoopGroup(serverCfg.getBossThreads());
         this.workerGroup = serverCfg.getWorkerThreads() > 0 ? new NioEventLoopGroup(serverCfg.getWorkerThreads()) : new NioEventLoopGroup();
@@ -76,9 +85,15 @@ public class ProxyServer {
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {
-                        ch.pipeline()
-                                .addLast("http-server-codec", new HttpServerCodec())
-                                .addLast("proxy-frontend", new ProxyFrontendHandler(assembledFilters, clusterRegistry, connectionPool, metrics, slowQueryAuditor, authEnabled, metricsEnabled));
+                        var p = ch.pipeline();
+                        if (clientIdleSec > 0) {
+                            p.addLast("idle-state", new IdleStateHandler(0, 0, clientIdleSec, TimeUnit.SECONDS));
+                        }
+                        p.addLast("http-server-codec", new HttpServerCodec());
+                        p.addLast("http-expect-continue", new HttpServerExpectContinueHandler());
+                        p.addLast("proxy-frontend", new ProxyFrontendHandler(
+                                assembledFilters, authFilter, clusterRegistry, connectionPool, bufferLimiter,
+                                metrics, slowQueryAuditor, authEnabled, metricsEnabled, readTimeoutMs));
                     }
                 });
 
@@ -86,9 +101,9 @@ public class ProxyServer {
         log.info("kestrel started on {}:{} authEnabled={} clusters={}", serverCfg.getHost(), getBoundPort(), authEnabled, clusterRegistry.describeClusters());
     }
 
-    private List<ProxyFilter> assembleFilters(ClusterRegistry clusterRegistry) {
+    private List<ProxyFilter> assembleFilters(BasicAuthFilter authFilter, ClusterRegistry clusterRegistry) {
         List<ProxyFilter> all = new ArrayList<>(spiFilters.size() + 4);
-        all.add(new BasicAuthFilter(config.getAuth()));
+        all.add(authFilter);
         all.add(new ClusterRouteFilter(clusterRegistry));
         all.add(new DslGuardFilter(config.getGuard()));
         all.add(new BulkGuardFilter(config.getGuard()));

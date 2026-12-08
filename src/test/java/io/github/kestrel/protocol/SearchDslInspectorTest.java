@@ -78,4 +78,14 @@ class SearchDslInspectorTest {
         assertTrue(res2.get().contains("Leading wildcard"));
         buf2.release();
     }
+
+    @Test
+    void shouldBlockNumericOverflowInSizeAndFrom() {
+        String hugeSize = "{\"size\": 99999999999999999999999, \"query\": {\"match_all\": {}}}";
+        ByteBuf buf = Unpooled.copiedBuffer(hugeSize, StandardCharsets.UTF_8);
+        Optional<String> res = SearchDslInspector.inspect(buf, cfg);
+        assertTrue(res.isPresent());
+        assertTrue(res.get().contains("'size'"));
+        buf.release();
+    }
 }
