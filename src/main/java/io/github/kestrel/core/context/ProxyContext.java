@@ -1,5 +1,7 @@
 package io.github.kestrel.core.context;
 
+import io.github.kestrel.protocol.EsRequestInfo;
+import io.github.kestrel.protocol.EsRequestParser;
 import io.netty.channel.Channel;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -18,6 +20,7 @@ public class ProxyContext {
     private final long requestId;
     private final Channel inboundChannel;
     private final HttpRequest request;
+    private final EsRequestInfo esRequestInfo;
     private final long startTimeNanos;
     private final Map<String, Object> attributes = new HashMap<>(4);
 
@@ -30,6 +33,7 @@ public class ProxyContext {
         this.requestId = REQUEST_ID_GEN.getAndIncrement();
         this.inboundChannel = inboundChannel;
         this.request = request;
+        this.esRequestInfo = EsRequestParser.parse(request.method(), request.uri());
         this.startTimeNanos = System.nanoTime();
     }
 
@@ -43,6 +47,10 @@ public class ProxyContext {
 
     public HttpRequest getRequest() {
         return request;
+    }
+
+    public EsRequestInfo getEsRequestInfo() {
+        return esRequestInfo;
     }
 
     public long getStartTimeNanos() {

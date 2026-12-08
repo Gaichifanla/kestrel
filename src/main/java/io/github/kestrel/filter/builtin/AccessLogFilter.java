@@ -23,7 +23,8 @@ public class AccessLogFilter implements ProxyFilter {
     @Override
     public void onRequest(ProxyContext ctx, FilterChain chain) {
         if (log.isDebugEnabled()) {
-            log.debug("reqId={} method={} uri={} remote={}", ctx.getRequestId(), ctx.getRequest().method(), ctx.getRequest().uri(), ctx.getInboundChannel().remoteAddress());
+            var info = ctx.getEsRequestInfo();
+            log.debug("reqId={} method={} uri={} action={} indices={} remote={}", ctx.getRequestId(), ctx.getRequest().method(), ctx.getRequest().uri(), info.action(), info.indices(), ctx.getInboundChannel().remoteAddress());
         }
         chain.next(ctx);
     }
