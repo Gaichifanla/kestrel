@@ -9,16 +9,16 @@ import java.util.List;
  * Lightweight, regex-free parser that extracts Elasticsearch action and target indices
  * from HTTP requests across Elasticsearch 6, 7, and 8.
  */
-public final class EsRequestParser {
+public final class RequestClassifier {
 
-    private EsRequestParser() {
+    private RequestClassifier() {
     }
 
-    public static EsRequestInfo parse(HttpMethod method, String uri) {
+    public static RequestDescriptor classify(HttpMethod method, String uri) {
         String path = stripQueryString(uri);
         String trimmed = trimSlashes(path);
         if (trimmed.isEmpty()) {
-            return new EsRequestInfo(EsAction.CLUSTER_READ, List.of(), false, "/", "");
+            return new RequestDescriptor(RestAction.CLUSTER_READ, List.of(), false, "/", "");
         }
 
         String[] segments = splitPath(trimmed);
@@ -33,8 +33,8 @@ public final class EsRequestParser {
         if (first.startsWith("_")) {
             String second = segments.length >= 2 ? segments[1] : "";
             String endpoint = second.isEmpty() ? first : first + "/" + second;
-            EsAction action = resolveGlobalAction(method, first, second, segments);
-            return new EsRequestInfo(action, List.of(), false, path, endpoint);
+            RestAction action = resolveGlobalAction(method, first, second, segments);
+            return new RequestDescriptor(action, List.of(), false, path, endpoint);
         }
 
         // Case 3: Index-scoped request (ES 6 / 7 / 8)
@@ -43,19 +43,19 @@ public final class EsRequestParser {
         return parseIndexedRequest(method, path, indices, wildcard, segments);
     }
 
-    private static EsRequestInfo parseIndexedRequest(HttpMethod method, String path, List<String> indices, boolean wildcard, String[] segments) {
+    private static RequestDescriptor parseIndexedRequest(HttpMethod method, String path, List<String> indices, boolean wildcard, String[] segments) {
         // 1 segment: /<index>
         if (segments.length == 1) {
-            EsAction action = isReadMethod(method) ? EsAction.INDEX_READ : EsAction.INDEX_WRITE;
-            return new EsRequestInfo(action, indices, wildcard, path, "");
+            RestAction action = isReadMethod(method) ? RestAction.INDEX_READ : RestAction.INDEX_WRITE;
+            return new RequestDescriptor(action, indices, wildcard, path, "");
         }
 
         String second = segments[1];
 
         // Standard ES 7/8 (and ES 6 index-level) endpoint starting with "_": /<index>/_search, /<index>/_doc/1, /<index>/_mapping
         if (second.startsWith("_")) {
-            EsAction action = resolveIndexedEndpoint(method, second);
-            return new EsRequestInfo(action, indices, wildcard, path, second);
+            RestAction action = resolveIndexedEndpoint(method, second);
+            return new RequestDescriptor(action, indices, wildcard, path, second);
         }
 
         // ES 6 legacy typed routes:
@@ -63,81 +63,81 @@ public final class EsRequestParser {
         //   3 segments: /<index>/<type>/_search, /<index>/<type>/_bulk, or /<index>/<type>/<id>
         //   4 segments: /<index>/<type>/<id>/_update, /<index>/<type>/<id>/_create, /<index>/<type>/<id>/_source
         if (segments.length == 2) {
-            EsAction action = HttpMethod.POST.equals(method) ? EsAction.INDEX_DOC : resolveDocumentAction(method);
-            return new EsRequestInfo(action, indices, wildcard, path, second);
+            RestAction action = HttpMethod.POST.equals(method) ? RestAction.INDEX_DOC : resolveDocumentAction(method);
+            return new RequestDescriptor(action, indices, wildcard, path, second);
         }
 
         String third = segments[2];
         if (third.startsWith("_")) {
-            EsAction action = resolveIndexedEndpoint(method, third);
-            return new EsRequestInfo(action, indices, wildcard, path, third);
+            RestAction action = resolveIndexedEndpoint(method, third);
+            return new RequestDescriptor(action, indices, wildcard, path, third);
         }
 
         if (segments.length >= 4 && segments[3].startsWith("_")) {
             String tailEndpoint = segments[3];
-            EsAction action = resolveIndexedEndpoint(method, tailEndpoint);
-            return new EsRequestInfo(action, indices, wildcard, path, tailEndpoint);
+            RestAction action = resolveIndexedEndpoint(method, tailEndpoint);
+            return new RequestDescriptor(action, indices, wildcard, path, tailEndpoint);
         }
 
         // /<index>/<type>/<id>
-        return new EsRequestInfo(resolveDocumentAction(method), indices, wildcard, path, second);
+        return new RequestDescriptor(resolveDocumentAction(method), indices, wildcard, path, second);
     }
 
-    private static EsAction resolveGlobalAction(HttpMethod method, String firstSegment, String secondSegment, String[] segments) {
+    private static RestAction resolveGlobalAction(HttpMethod method, String firstSegment, String secondSegment, String[] segments) {
         if ("_xpack".equals(firstSegment)) {
             return resolveXPackAction(method, secondSegment, segments);
         }
         return switch (firstSegment) {
-            case "_search", "_msearch", "_count", "_sql", "_eql", "_query", "_async_search", "_knn_search", "_pit", "_field_caps", "_rank_eval" -> EsAction.SEARCH;
-            case "_bulk" -> EsAction.BULK;
-            case "_mget", "_mtermvectors" -> EsAction.GET_DOC;
-            case "_reindex" -> EsAction.INDEX_DOC;
-            case "_cat" -> EsAction.CLUSTER_READ;
+            case "_search", "_msearch", "_count", "_sql", "_eql", "_query", "_async_search", "_knn_search", "_pit", "_field_caps", "_rank_eval" -> RestAction.SEARCH;
+            case "_bulk" -> RestAction.BULK;
+            case "_mget", "_mtermvectors" -> RestAction.GET_DOC;
+            case "_reindex" -> RestAction.INDEX_DOC;
+            case "_cat" -> RestAction.CLUSTER_READ;
             case "_cluster", "_nodes", "_tasks", "_ilm", "_slm", "_index_template", "_component_template", "_template",
                     "_aliases", "_snapshot", "_ingest", "_security", "_scripts", "_synonyms", "_data_stream", "_dangling",
                     "_remote", "_resolve", "_autoscaling", "_license", "_features",
                     "_watcher", "_ml", "_monitoring", "_rollup", "_transform", "_enrich", "_ccr", "_ssl",
                     "_migration", "_searchable_snapshots", "_fleet", "_inference", "_graph", "_connector" ->
-                    isReadMethod(method) ? EsAction.CLUSTER_READ : EsAction.CLUSTER_WRITE;
-            default -> EsAction.UNKNOWN;
+                    isReadMethod(method) ? RestAction.CLUSTER_READ : RestAction.CLUSTER_WRITE;
+            default -> RestAction.UNKNOWN;
         };
     }
 
-    private static EsAction resolveXPackAction(HttpMethod method, String secondSegment, String[] segments) {
+    private static RestAction resolveXPackAction(HttpMethod method, String secondSegment, String[] segments) {
         if ("sql".equals(secondSegment) || "eql".equals(secondSegment) || "async_search".equals(secondSegment)) {
-            return EsAction.SEARCH;
+            return RestAction.SEARCH;
         }
         if ("monitoring".equals(secondSegment) && segments.length >= 3 && "_bulk".equals(segments[2])) {
-            return EsAction.BULK;
+            return RestAction.BULK;
         }
-        return isReadMethod(method) ? EsAction.CLUSTER_READ : EsAction.CLUSTER_WRITE;
+        return isReadMethod(method) ? RestAction.CLUSTER_READ : RestAction.CLUSTER_WRITE;
     }
 
-    private static EsAction resolveIndexedEndpoint(HttpMethod method, String endpoint) {
+    private static RestAction resolveIndexedEndpoint(HttpMethod method, String endpoint) {
         return switch (endpoint) {
-            case "_search", "_msearch", "_count", "_validate", "_explain", "_field_caps", "_knn_search", "_pit", "_async_search", "_rank_eval" -> EsAction.SEARCH;
-            case "_bulk" -> EsAction.BULK;
-            case "_mget", "_source", "_termvectors", "_mtermvectors" -> EsAction.GET_DOC;
-            case "_delete_by_query" -> EsAction.DELETE_DOC;
-            case "_create", "_update", "_update_by_query" -> EsAction.INDEX_DOC;
+            case "_search", "_msearch", "_count", "_validate", "_explain", "_field_caps", "_knn_search", "_pit", "_async_search", "_rank_eval" -> RestAction.SEARCH;
+            case "_bulk" -> RestAction.BULK;
+            case "_mget", "_source", "_termvectors", "_mtermvectors" -> RestAction.GET_DOC;
+            case "_delete_by_query" -> RestAction.DELETE_DOC;
+            case "_create", "_update", "_update_by_query" -> RestAction.INDEX_DOC;
             case "_doc" -> resolveDocumentAction(method);
             case "_mapping", "_mappings", "_settings", "_alias", "_aliases", "_stats", "_segments", "_recovery",
                     "_shard_stores", "_analyze", "_disk_usage", "_field_usage_stats", "_resolve" ->
-                    isReadMethod(method) ? EsAction.INDEX_READ : EsAction.INDEX_WRITE;
+                    isReadMethod(method) ? RestAction.INDEX_READ : RestAction.INDEX_WRITE;
             case "_refresh", "_flush", "_open", "_close", "_forcemerge", "_cache", "_shrink", "_split", "_clone",
-                    "_rollover", "_block", "_reload_search_analyzers", "_unfreeze", "_freeze" -> EsAction.INDEX_WRITE;
-            default -> EsAction.UNKNOWN;
+                    "_rollover", "_block", "_reload_search_analyzers", "_unfreeze", "_freeze" -> RestAction.INDEX_WRITE;
+            default -> RestAction.UNKNOWN;
         };
     }
 
-    private static EsAction resolveDocumentAction(HttpMethod method) {
+    private static RestAction resolveDocumentAction(HttpMethod method) {
         if (isReadMethod(method)) {
-            return EsAction.GET_DOC;
+            return RestAction.GET_DOC;
         }
         if (HttpMethod.DELETE.equals(method)) {
-            return EsAction.DELETE_DOC;
+            return RestAction.DELETE_DOC;
         }
-        return EsAction.INDEX_DOC;
+        return RestAction.INDEX_DOC;
     }
 
     private static boolean isReadMethod(HttpMethod method) {

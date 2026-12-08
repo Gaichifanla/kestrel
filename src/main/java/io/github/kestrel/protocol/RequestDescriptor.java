@@ -5,8 +5,8 @@ import java.util.List;
 /**
  * Structured Elasticsearch request metadata parsed from HTTP method and URI.
  */
-public record EsRequestInfo(
-        EsAction action,
+public record RequestDescriptor(
+        RestAction action,
         List<String> indices,
         boolean wildcardIndex,
         String rawPath,
