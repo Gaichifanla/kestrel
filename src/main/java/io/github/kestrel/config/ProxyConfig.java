@@ -272,6 +272,8 @@ public class ProxyConfig {
         private boolean enabled = true;
         private boolean blockWildcardDelete = true;
         private int maxSearchBodyBytes = 1024 * 1024;
+        private int maxBulkInspectBytes = 10 * 1024 * 1024;
+        private boolean inspectBulkMetadata = true;
         private int maxFromPlusSize = 10000;
         private int maxSize = 1000;
         private boolean blockLeadingWildcard = true;
@@ -298,6 +300,22 @@ public class ProxyConfig {
 
         public void setMaxSearchBodyBytes(int maxSearchBodyBytes) {
             this.maxSearchBodyBytes = maxSearchBodyBytes;
+        }
+
+        public int getMaxBulkInspectBytes() {
+            return maxBulkInspectBytes;
+        }
+
+        public void setMaxBulkInspectBytes(int maxBulkInspectBytes) {
+            this.maxBulkInspectBytes = maxBulkInspectBytes;
+        }
+
+        public boolean isInspectBulkMetadata() {
+            return inspectBulkMetadata;
+        }
+
+        public void setInspectBulkMetadata(boolean inspectBulkMetadata) {
+            this.inspectBulkMetadata = inspectBulkMetadata;
         }
 
         public int getMaxFromPlusSize() {

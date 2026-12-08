@@ -6,6 +6,7 @@ import io.github.kestrel.core.cluster.ClusterRegistry;
 import io.github.kestrel.core.proxy.ProxyFrontendHandler;
 import io.github.kestrel.filter.ProxyFilter;
 import io.github.kestrel.filter.builtin.BasicAuthFilter;
+import io.github.kestrel.filter.builtin.BulkGuardFilter;
 import io.github.kestrel.filter.builtin.ClusterRouteFilter;
 import io.github.kestrel.filter.builtin.DslGuardFilter;
 import io.netty.bootstrap.ServerBootstrap;
@@ -73,10 +74,11 @@ public class ProxyServer {
     }
 
     private List<ProxyFilter> assembleFilters(ClusterRegistry clusterRegistry) {
-        List<ProxyFilter> all = new ArrayList<>(spiFilters.size() + 3);
+        List<ProxyFilter> all = new ArrayList<>(spiFilters.size() + 4);
         all.add(new BasicAuthFilter(config.getAuth()));
         all.add(new ClusterRouteFilter(clusterRegistry));
         all.add(new DslGuardFilter(config.getGuard()));
+        all.add(new BulkGuardFilter(config.getGuard()));
         all.addAll(spiFilters);
         all.sort(Comparator.comparingInt(ProxyFilter::order));
         return List.copyOf(all);
