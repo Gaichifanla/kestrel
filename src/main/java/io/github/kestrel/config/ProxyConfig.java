@@ -13,6 +13,8 @@ public class ProxyConfig {
     private Map<String, ClusterConfig> clusters = new LinkedHashMap<>();
     private AuthConfig auth = new AuthConfig();
     private GuardConfig guard = new GuardConfig();
+    private ObservabilityConfig observability = new ObservabilityConfig();
+    private HealthCheckConfig healthCheck = new HealthCheckConfig();
 
     public ServerConfig getServer() {
         return server;
@@ -60,6 +62,22 @@ public class ProxyConfig {
 
     public void setGuard(GuardConfig guard) {
         this.guard = guard;
+    }
+
+    public ObservabilityConfig getObservability() {
+        return observability;
+    }
+
+    public void setObservability(ObservabilityConfig observability) {
+        this.observability = observability;
+    }
+
+    public HealthCheckConfig getHealthCheck() {
+        return healthCheck;
+    }
+
+    public void setHealthCheck(HealthCheckConfig healthCheck) {
+        this.healthCheck = healthCheck;
     }
 
     public static class ServerConfig {
@@ -340,6 +358,75 @@ public class ProxyConfig {
 
         public void setBlockLeadingWildcard(boolean blockLeadingWildcard) {
             this.blockLeadingWildcard = blockLeadingWildcard;
+        }
+    }
+
+    public static class ObservabilityConfig {
+        private long slowQueryThresholdMs = 500;
+        private int auditQueueCapacity = 4096;
+        private boolean metricsEnabled = true;
+
+        public long getSlowQueryThresholdMs() {
+            return slowQueryThresholdMs;
+        }
+
+        public void setSlowQueryThresholdMs(long slowQueryThresholdMs) {
+            this.slowQueryThresholdMs = slowQueryThresholdMs;
+        }
+
+        public int getAuditQueueCapacity() {
+            return auditQueueCapacity;
+        }
+
+        public void setAuditQueueCapacity(int auditQueueCapacity) {
+            this.auditQueueCapacity = auditQueueCapacity;
+        }
+
+        public boolean isMetricsEnabled() {
+            return metricsEnabled;
+        }
+
+        public void setMetricsEnabled(boolean metricsEnabled) {
+            this.metricsEnabled = metricsEnabled;
+        }
+    }
+
+    public static class HealthCheckConfig {
+        private boolean enabled = true;
+        private long intervalMs = 10000;
+        private int timeoutMs = 2000;
+        private int unhealthyThreshold = 3;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public long getIntervalMs() {
+            return intervalMs;
+        }
+
+        public void setIntervalMs(long intervalMs) {
+            this.intervalMs = intervalMs;
+        }
+
+        public int getTimeoutMs() {
+            return timeoutMs;
+        }
+
+        public void setTimeoutMs(int timeoutMs) {
+            this.timeoutMs = timeoutMs;
+        }
+
+        public int getUnhealthyThreshold() {
+            return unhealthyThreshold;
+        }
+
+        public void setUnhealthyThreshold(int unhealthyThreshold) {
+            this.unhealthyThreshold = unhealthyThreshold;
         }
     }
 }

@@ -39,3 +39,14 @@ guard:
   maxFromPlusSize: 10000
   maxSize: 1000
   blockLeadingWildcard: true
+
+observability:
+  slowQueryThresholdMs: 500
+  auditQueueCapacity: 4096
+  metricsEnabled: true
+
+healthCheck:
+  enabled: true
+  intervalMs: 10000
+  timeoutMs: 2000
+  unhealthyThreshold: 3

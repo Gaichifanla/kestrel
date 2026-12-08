@@ -1,6 +1,8 @@
 package io.github.kestrel.core.proxy;
 
 import io.github.kestrel.core.context.ProxyContext;
+import io.github.kestrel.observability.ProxyMetrics;
+import io.github.kestrel.observability.SlowQueryAuditor;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
@@ -32,6 +34,8 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
 
     private final ProxyContext proxyContext;
     private final boolean clientKeepAlive;
+    private final ProxyMetrics metrics;
+    private final SlowQueryAuditor slowQueryAuditor;
     private final Runnable onCompleted;
 
     private boolean backendKeepAlive = true;
@@ -39,9 +43,11 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
     private boolean responseStarted = false;
     private boolean completed = false;
 
-    public ProxyBackendHandler(ProxyContext proxyContext, boolean clientKeepAlive, Runnable onCompleted) {
+    public ProxyBackendHandler(ProxyContext proxyContext, boolean clientKeepAlive, ProxyMetrics metrics, SlowQueryAuditor slowQueryAuditor, Runnable onCompleted) {
         this.proxyContext = proxyContext;
         this.clientKeepAlive = clientKeepAlive;
+        this.metrics = metrics;
+        this.slowQueryAuditor = slowQueryAuditor;
         this.onCompleted = onCompleted;
     }
 
@@ -69,11 +75,25 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
                 if (!clientKeepAlive) {
                     future.addListener(ChannelFutureListener.CLOSE);
                 }
+                double elapsedMs = proxyContext.elapsedMillis();
+                String user = proxyContext.getPrincipal() != null ? proxyContext.getPrincipal().username() : "-";
+                String cluster = proxyContext.getTarget() != null ? proxyContext.getTarget().clusterName() : "-";
+                String action = proxyContext.getDescriptor().action().name();
+
+                if (metrics != null) {
+                    metrics.recordRequest(cluster, action, responseStatusCode, elapsedMs);
+                }
+                if (slowQueryAuditor != null) {
+                    boolean isSlow = slowQueryAuditor.recordIfSlow(new SlowQueryAuditor.SlowQueryEvent(
+                            proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(),
+                            proxyContext.getRequest().method().name(), proxyContext.getRequest().uri(), action, responseStatusCode, elapsedMs));
+                    if (isSlow && metrics != null) {
+                        metrics.recordSlowQuery(cluster);
+                    }
+                }
                 if (log.isInfoEnabled()) {
-                    String user = proxyContext.getPrincipal() != null ? proxyContext.getPrincipal().username() : "-";
-                    String cluster = proxyContext.getTarget() != null ? proxyContext.getTarget().clusterName() : "-";
-                    String costMs = String.format("%.2f", proxyContext.elapsedMillis());
-                    log.info("reqId={} user={} cluster={} backend={} method={} uri={} action={} status={} costMs={}", proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), proxyContext.getDescriptor().action(), responseStatusCode, costMs);
+                    String costMs = String.format("%.2f", elapsedMs);
+                    log.info("reqId={} user={} cluster={} backend={} method={} uri={} action={} status={} costMs={}", proxyContext.getRequestId(), user, cluster, proxyContext.getTargetNode().address(), proxyContext.getRequest().method(), proxyContext.getRequest().uri(), action, responseStatusCode, costMs);
                 }
                 if (!backendKeepAlive) {
                     ctx.channel().close();

@@ -7,6 +7,8 @@ import io.github.kestrel.core.context.BackendNode;
 import io.github.kestrel.core.context.ProxyContext;
 import io.github.kestrel.filter.DefaultFilterChain;
 import io.github.kestrel.filter.ProxyFilter;
+import io.github.kestrel.observability.ProxyMetrics;
+import io.github.kestrel.observability.SlowQueryAuditor;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
@@ -45,7 +47,10 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private final List<ProxyFilter> filters;
     private final ClusterRegistry clusterRegistry;
     private final BackendConnectionPool connectionPool;
+    private final ProxyMetrics metrics;
+    private final SlowQueryAuditor slowQueryAuditor;
     private final boolean authEnabled;
+    private final boolean metricsEnabled;
 
     private final Queue<HttpContent> pendingContents = new ArrayDeque<>(4);
 
@@ -57,11 +62,22 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private ProxyContext inspectingContext;
     private CompositeByteBuf inspectionBuffer;
 
-    public ProxyFrontendHandler(List<ProxyFilter> filters, ClusterRegistry clusterRegistry, BackendConnectionPool connectionPool, boolean authEnabled) {
+    public ProxyFrontendHandler(List<ProxyFilter> filters, ClusterRegistry clusterRegistry, BackendConnectionPool connectionPool, ProxyMetrics metrics, SlowQueryAuditor slowQueryAuditor, boolean authEnabled, boolean metricsEnabled) {
         this.filters = filters;
         this.clusterRegistry = clusterRegistry;
         this.connectionPool = connectionPool;
+        this.metrics = metrics;
+        this.slowQueryAuditor = slowQueryAuditor;
         this.authEnabled = authEnabled;
+        this.metricsEnabled = metricsEnabled;
+    }
+
+    @Override
+    public void channelActive(ChannelHandlerContext ctx) throws Exception {
+        if (metrics != null) {
+            metrics.onConnectionOpen();
+        }
+        super.channelActive(ctx);
     }
 
     @Override
@@ -79,6 +95,11 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         drainingRejectedRequest = false;
         releasePendingContents();
         releaseInspectionBuffer();
+
+        if (handleInternalEndpoint(ctx, request)) {
+            drainingRejectedRequest = true;
+            return;
+        }
 
         ProxyContext proxyCtx = new ProxyContext(ctx.channel(), request);
 
@@ -151,7 +172,7 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
 
             this.outboundChannel = backendCh;
             Runnable onCompleted = () -> onBackendCompleted(inboundChannel, finalNode, backendCh);
-            backendCh.pipeline().addLast(ProxyBackendHandler.HANDLER_NAME, new ProxyBackendHandler(proxyCtx, clientKeepAlive, onCompleted));
+            backendCh.pipeline().addLast(ProxyBackendHandler.HANDLER_NAME, new ProxyBackendHandler(proxyCtx, clientKeepAlive, metrics, slowQueryAuditor, onCompleted));
 
             backendCh.write(outboundReq);
 
@@ -259,6 +280,9 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
+        if (metrics != null) {
+            metrics.onConnectionClose();
+        }
         releasePendingContents();
         releaseInspectionBuffer();
         if (outboundChannel != null) {
@@ -308,7 +332,36 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         }
     }
 
+    private boolean handleInternalEndpoint(ChannelHandlerContext ctx, HttpRequest request) {
+        String uri = request.uri();
+        if ("/_kestrel/health".equals(uri)) {
+            sendTextResponse(ctx.channel(), HttpResponseStatus.OK, "application/json; charset=UTF-8", clusterRegistry.toHealthJson(), HttpUtil.isKeepAlive(request));
+            return true;
+        }
+        if (metricsEnabled && metrics != null && "/_kestrel/metrics".equals(uri)) {
+            sendTextResponse(ctx.channel(), HttpResponseStatus.OK, "text/plain; version=0.0.4; charset=UTF-8", metrics.toPrometheusText(), HttpUtil.isKeepAlive(request));
+            return true;
+        }
+        return false;
+    }
+
+    private void sendTextResponse(Channel channel, HttpResponseStatus status, String contentType, String body, boolean keepAlive) {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
+        response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
+        HttpUtil.setKeepAlive(response, keepAlive);
+
+        var future = channel.writeAndFlush(response);
+        if (!keepAlive) {
+            future.addListener(ChannelFutureListener.CLOSE);
+        }
+    }
+
     private void sendError(Channel channel, HttpResponseStatus status, String message, boolean keepAlive) {
+        if (metrics != null) {
+            metrics.recordRejected(status.code());
+        }
         String body = "{\"error\":\"" + status.reasonPhrase() + "\",\"reason\":\"" + message.replace("\"", "'") + "\"}";
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
