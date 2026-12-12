@@ -1,6 +1,5 @@
 package io.github.kestrel.core.proxy;
 
-import io.github.kestrel.core.auth.AccountPrincipal;
 import io.github.kestrel.core.client.BackendConnectionPool;
 import io.github.kestrel.core.cluster.ClusterRegistry;
 import io.github.kestrel.core.cluster.ClusterTarget;
@@ -8,18 +7,13 @@ import io.github.kestrel.core.context.BackendNode;
 import io.github.kestrel.core.context.ProxyContext;
 import io.github.kestrel.filter.DefaultFilterChain;
 import io.github.kestrel.filter.ProxyFilter;
-import io.github.kestrel.filter.builtin.BasicAuthFilter;
 import io.github.kestrel.observability.ProxyMetrics;
 import io.github.kestrel.observability.SlowQueryAuditor;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
-import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
 import io.netty.handler.codec.http.HttpContent;
@@ -28,14 +22,12 @@ import io.netty.handler.codec.http.HttpObject;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
-import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.ReferenceCountUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Queue;
@@ -59,14 +51,12 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     }
 
     private final List<ProxyFilter> filters;
-    private final BasicAuthFilter authFilter;
     private final ClusterRegistry clusterRegistry;
     private final BackendConnectionPool connectionPool;
     private final GlobalBufferLimiter bufferLimiter;
     private final ProxyMetrics metrics;
     private final SlowQueryAuditor slowQueryAuditor;
     private final boolean authEnabled;
-    private final boolean metricsEnabled;
     private final int readTimeoutMs;
 
     private final Queue<HttpContent> pendingContents = new ArrayDeque<>(4);
@@ -78,19 +68,17 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private CompositeByteBuf inspectionBuffer;
     private long reservedBufferBytes = 0;
 
-    public ProxyFrontendHandler(List<ProxyFilter> filters, BasicAuthFilter authFilter, ClusterRegistry clusterRegistry,
+    public ProxyFrontendHandler(List<ProxyFilter> filters, ClusterRegistry clusterRegistry,
                                 BackendConnectionPool connectionPool, GlobalBufferLimiter bufferLimiter,
                                 ProxyMetrics metrics, SlowQueryAuditor slowQueryAuditor,
-                                boolean authEnabled, boolean metricsEnabled, int readTimeoutMs) {
+                                boolean authEnabled, int readTimeoutMs) {
         this.filters = filters;
-        this.authFilter = authFilter;
         this.clusterRegistry = clusterRegistry;
         this.connectionPool = connectionPool;
         this.bufferLimiter = bufferLimiter;
         this.metrics = metrics;
         this.slowQueryAuditor = slowQueryAuditor;
         this.authEnabled = authEnabled;
-        this.metricsEnabled = metricsEnabled;
         this.readTimeoutMs = readTimeoutMs;
     }
 
@@ -115,11 +103,6 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
     private void handleHttpRequest(ChannelHandlerContext ctx, HttpRequest request) {
         releasePendingContents();
         releaseInspectionBuffer();
-
-        if (handleInternalEndpoint(ctx, request)) {
-            state = State.DRAINING;
-            return;
-        }
 
         ProxyContext proxyCtx = new ProxyContext(ctx.channel(), request);
 
@@ -372,55 +355,11 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         }
     }
 
-    private boolean handleInternalEndpoint(ChannelHandlerContext ctx, HttpRequest request) {
-        String path = stripQueryString(request.uri());
-        boolean isHealth = "/_kestrel/health".equals(path);
-        boolean isMetrics = metricsEnabled && metrics != null && "/_kestrel/metrics".equals(path);
-        if (!isHealth && !isMetrics) {
-            return false;
-        }
-
-        boolean keepAlive = HttpUtil.isKeepAlive(request);
-        if (authEnabled && authFilter != null) {
-            String authHeader = request.headers().get(HttpHeaderNames.AUTHORIZATION);
-            AccountPrincipal principal = authFilter.authenticateHeader(authHeader);
-            if (principal == null) {
-                rejectWithMetric(ctx.channel(), HttpResponseStatus.UNAUTHORIZED, "Authentication required for internal endpoint", keepAlive);
-                return true;
-            }
-            if (!principal.allowMonitor() && !principal.allowAdmin()) {
-                rejectWithMetric(ctx.channel(), HttpResponseStatus.FORBIDDEN, "Account '" + principal.username() + "' has no monitor permission", keepAlive);
-                return true;
-            }
-        }
-
-        if (isHealth) {
-            HttpResponseStatus status = clusterRegistry.isAnyNodeHealthy() ? HttpResponseStatus.OK : HttpResponseStatus.SERVICE_UNAVAILABLE;
-            sendTextResponse(ctx.channel(), status, "application/json; charset=UTF-8", clusterRegistry.toHealthJson(), keepAlive);
-        } else {
-            sendTextResponse(ctx.channel(), HttpResponseStatus.OK, "text/plain; version=0.0.4; charset=UTF-8", metrics.toPrometheusText(), keepAlive);
-        }
-        return true;
-    }
-
     private void rejectWithMetric(Channel channel, HttpResponseStatus status, String message, boolean keepAlive) {
         if (metrics != null) {
             metrics.recordRejected(status.code());
         }
         ErrorResponses.send(channel, status, message, keepAlive);
-    }
-
-    private void sendTextResponse(Channel channel, HttpResponseStatus status, String contentType, String body, boolean keepAlive) {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, Unpooled.wrappedBuffer(bytes));
-        response.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
-        response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
-        HttpUtil.setKeepAlive(response, keepAlive);
-
-        ChannelFuture future = channel.writeAndFlush(response);
-        if (!keepAlive) {
-            future.addListener(ChannelFutureListener.CLOSE);
-        }
     }
 
     private void releasePendingContents() {
@@ -440,13 +379,5 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
             bufferLimiter.release(this.reservedBufferBytes);
             this.reservedBufferBytes = 0;
         }
-    }
-
-    private static String stripQueryString(String uri) {
-        if (uri == null) {
-            return "";
-        }
-        int q = uri.indexOf('?');
-        return q >= 0 ? uri.substring(0, q) : uri;
     }
 }

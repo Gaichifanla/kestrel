@@ -4,6 +4,7 @@ import io.github.kestrel.config.ProxyConfig;
 import io.github.kestrel.core.client.BackendConnectionPool;
 import io.github.kestrel.core.cluster.ClusterHealthChecker;
 import io.github.kestrel.core.cluster.ClusterRegistry;
+import io.github.kestrel.core.proxy.AdminEndpointHandler;
 import io.github.kestrel.core.proxy.GlobalBufferLimiter;
 import io.github.kestrel.core.proxy.ProxyFrontendHandler;
 import io.github.kestrel.filter.ProxyFilter;
@@ -56,6 +57,7 @@ public class ProxyServer {
     }
 
     public void start() throws InterruptedException {
+        config.validate();
         ProxyConfig.ServerConfig serverCfg = config.getServer();
         ProxyConfig.BackendConfig backendCfg = config.getBackend();
         ClusterRegistry clusterRegistry = new ClusterRegistry(config);
@@ -93,9 +95,10 @@ public class ProxyServer {
                         }
                         p.addLast("http-server-codec", new HttpServerCodec());
                         p.addLast("http-expect-continue", new HttpServerExpectContinueHandler());
+                        p.addLast("admin-endpoint", new AdminEndpointHandler(authFilter, clusterRegistry, metrics, authEnabled, metricsEnabled));
                         p.addLast("proxy-frontend", new ProxyFrontendHandler(
-                                assembledFilters, authFilter, clusterRegistry, connectionPool, bufferLimiter,
-                                metrics, slowQueryAuditor, authEnabled, metricsEnabled, readTimeoutMs));
+                                assembledFilters, clusterRegistry, connectionPool, bufferLimiter,
+                                metrics, slowQueryAuditor, authEnabled, readTimeoutMs));
                     }
                 });
 

@@ -29,6 +29,33 @@ public class ProxyConfig {
     /** 后端节点主动健康检查与 ES 版本探测配置 */
     private HealthCheckConfig healthCheck = new HealthCheckConfig();
 
+    /**
+     * 校验当前配置对象的合法性，防止脏配置进入运行期（在 ConfigLoader 与 ProxyServer 启动时调用）。
+     */
+    public void validate() {
+        if (server == null) {
+            throw new IllegalArgumentException("server configuration must not be null.");
+        }
+        server.validate();
+
+        boolean hasClusters = clusters != null && !clusters.isEmpty();
+        boolean hasLegacyNodes = backend != null && backend.getNodes() != null && !backend.getNodes().isEmpty();
+        if (!hasClusters && !hasLegacyNodes) {
+            throw new IllegalArgumentException("At least one Elasticsearch cluster or backend node must be configured.");
+        }
+        if (hasClusters) {
+            for (Map.Entry<String, ClusterConfig> entry : clusters.entrySet()) {
+                if (entry.getValue() == null) {
+                    throw new IllegalArgumentException("Cluster '" + entry.getKey() + "' configuration must not be null.");
+                }
+                entry.getValue().validate(entry.getKey());
+            }
+        }
+        if (auth != null) {
+            auth.validate(hasClusters ? clusters : null);
+        }
+    }
+
     public ServerConfig getServer() {
         return server;
     }
@@ -113,6 +140,12 @@ public class ProxyConfig {
         private int bossThreads = 1;
         /** Netty Worker IO 线程数，0 表示使用 Netty 默认值（CPU 核数 * 2） */
         private int workerThreads = 0;
+
+        public void validate() {
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException("Invalid server.port: " + port);
+            }
+        }
 
         public String getHost() {
             return host;
@@ -246,6 +279,18 @@ public class ProxyConfig {
         /** 后端 HTTPS/TLS 连接配置 */
         private TlsConfig tls = new TlsConfig();
 
+        public void validate(String clusterName) {
+            if (nodes == null || nodes.isEmpty()) {
+                throw new IllegalArgumentException("Cluster '" + clusterName + "' must define at least one node.");
+            }
+            for (NodeConfig node : nodes) {
+                if (node == null || node.getHost() == null || node.getHost().isBlank() || node.getPort() <= 0 || node.getPort() > 65535) {
+                    String desc = node == null ? "null" : node.getHost() + ":" + node.getPort();
+                    throw new IllegalArgumentException("Invalid node in cluster '" + clusterName + "': " + desc);
+                }
+            }
+        }
+
         public List<NodeConfig> getNodes() {
             return nodes;
         }
@@ -357,6 +402,25 @@ public class ProxyConfig {
         private boolean enabled = false;
         /** 账号清单（用户名 -> 账号权限配置） */
         private Map<String, AccountConfig> accounts = new LinkedHashMap<>();
+
+        public void validate(Map<String, ClusterConfig> knownClusters) {
+            if (!enabled) {
+                return;
+            }
+            if (accounts == null || accounts.isEmpty()) {
+                throw new IllegalArgumentException("auth.enabled is true but no accounts are configured.");
+            }
+            for (Map.Entry<String, AccountConfig> entry : accounts.entrySet()) {
+                String user = entry.getKey();
+                AccountConfig acc = entry.getValue();
+                if (acc == null || acc.getPassword() == null || acc.getPassword().isEmpty()) {
+                    throw new IllegalArgumentException("Account '" + user + "' must have a non-empty password.");
+                }
+                if (knownClusters != null && (acc.getCluster() == null || !knownClusters.containsKey(acc.getCluster()))) {
+                    throw new IllegalArgumentException("Account '" + user + "' references unknown cluster '" + acc.getCluster() + "'.");
+                }
+            }
+        }
 
         public boolean isEnabled() {
             return enabled;
