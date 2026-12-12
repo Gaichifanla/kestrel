@@ -5,7 +5,6 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import io.github.kestrel.config.ProxyConfig;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufInputStream;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,18 +21,26 @@ public final class SearchDslInspector {
     private SearchDslInspector() {
     }
 
+    public static Optional<String> inspect(ByteBuf body, ProxyConfig.GuardConfig cfg) {
+        return inspect(body, null, cfg);
+    }
+
     /**
      * Inspects a search request body ByteBuf without altering its readerIndex.
+     * Transparently decompresses gzip payloads with bounded decompression limits.
      *
      * @return Optional violation reason if blocked, or empty if allowed.
      */
-    public static Optional<String> inspect(ByteBuf body, ProxyConfig.GuardConfig cfg) {
+    public static Optional<String> inspect(ByteBuf body, String contentEncoding, ProxyConfig.GuardConfig cfg) {
         if (body == null || !body.isReadable()) {
             return Optional.empty();
         }
-        InputStream in = new ByteBufInputStream(body.duplicate());
-        try (JsonParser parser = JSON_FACTORY.createParser(in)) {
+        int maxBytes = Math.max(cfg.getMaxSearchBodyBytes(), 1024 * 1024);
+        try (InputStream in = BodyStreamDecoder.openStream(body, contentEncoding, maxBytes);
+             JsonParser parser = JSON_FACTORY.createParser(in)) {
             return scanTokens(parser, cfg);
+        } catch (BodyStreamDecoder.UnsupportedContentEncodingException | BodyStreamDecoder.DecompressedLimitExceededException e) {
+            return Optional.of(e.getMessage());
         } catch (IOException e) {
             // Let Elasticsearch report syntax errors for malformed JSON
             return Optional.empty();

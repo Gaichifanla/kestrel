@@ -13,6 +13,7 @@ backend:
   maxPendingAcquires: 1024
   maxTotalBufferedBytes: 67108864
   clientIdleTimeoutSeconds: 120
+  backendIdleTimeoutSeconds: 60
 
 clusters:
   default:
@@ -21,6 +22,10 @@ clusters:
         port: 9200
     username: ""
     password: ""
+    tls:
+      enabled: false
+      insecureSkipVerify: false
+      trustCertPath: ""
 
 auth:
   enabled: false
@@ -33,6 +38,12 @@ auth:
       allowWrite: false
       allowAdmin: false
       allowMonitor: false
+      rateLimitQps: 0
+
+rateLimit:
+  enabled: false
+  defaultQps: 0
+  burstMultiplier: 1.5
 
 guard:
   enabled: true

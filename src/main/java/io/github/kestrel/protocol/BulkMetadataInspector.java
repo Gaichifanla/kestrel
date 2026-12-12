@@ -26,28 +26,43 @@ public final class BulkMetadataInspector {
     private BulkMetadataInspector() {
     }
 
+    public static Optional<String> inspect(ByteBuf body, AccountPrincipal principal, String defaultIndex) {
+        return inspect(body, null, principal, defaultIndex, 20 * 1024 * 1024);
+    }
+
     /**
      * Scans a _bulk ByteBuf without altering its readerIndex.
+     * Supports gzip-encoded bulk payloads while keeping identity payloads zero-copy and zero-allocation on data lines.
      *
-     * @param body         raw NDJSON bulk payload
-     * @param principal    authenticated account principal
-     * @param defaultIndex fallback index from URI (e.g. "orders" for /orders/_bulk), or null for global /_bulk
+     * @param body                 raw NDJSON bulk payload
+     * @param contentEncoding      optional Content-Encoding header value
+     * @param principal            authenticated account principal
+     * @param defaultIndex         fallback index from URI (e.g. "orders" for /orders/_bulk), or null for global /_bulk
+     * @param maxDecompressedBytes cap for decompressed gzip payloads to defend against gzip bombs
      * @return Optional violation reason if unauthorized, or empty if all bulk items are allowed
      */
-    public static Optional<String> inspect(ByteBuf body, AccountPrincipal principal, String defaultIndex) {
+    public static Optional<String> inspect(ByteBuf body, String contentEncoding, AccountPrincipal principal, String defaultIndex, int maxDecompressedBytes) {
         if (body == null || !body.isReadable() || principal == null) {
             return Optional.empty();
         }
+        ByteBuf scanBuf;
+        try {
+            scanBuf = BodyStreamDecoder.decodeToByteBuf(body, contentEncoding, maxDecompressedBytes);
+        } catch (BodyStreamDecoder.UnsupportedContentEncodingException | BodyStreamDecoder.DecompressedLimitExceededException e) {
+            return Optional.of(e.getMessage());
+        } catch (IOException e) {
+            return Optional.of("Malformed compressed _bulk payload: " + e.getMessage());
+        }
 
-        int pos = body.readerIndex();
-        int end = body.writerIndex();
+        int pos = scanBuf.readerIndex();
+        int end = scanBuf.writerIndex();
 
         while (pos < end) {
-            int lineEnd = findLineEnd(body, pos, end);
-            int trimmedEnd = trimTrailingCr(body, pos, lineEnd);
+            int lineEnd = findLineEnd(scanBuf, pos, end);
+            int trimmedEnd = trimTrailingCr(scanBuf, pos, lineEnd);
 
             if (trimmedEnd > pos) {
-                BulkActionMeta meta = parseActionLine(body, pos, trimmedEnd - pos);
+                BulkActionMeta meta = parseActionLine(scanBuf, pos, trimmedEnd - pos);
                 if (meta != null) {
                     String targetIndex = (meta.index() != null && !meta.index().isEmpty()) ? meta.index() : defaultIndex;
                     if (targetIndex == null || targetIndex.isEmpty()) {
@@ -60,12 +75,10 @@ public final class BulkMetadataInspector {
                         return Optional.of("Account '" + principal.username() + "' is not allowed to perform bulk delete");
                     }
 
-                    // Advance past action line
                     pos = nextLineStart(lineEnd, end);
 
-                    // Skip the following document payload line for non-delete actions (zero JSON parsing!)
                     if (!"delete".equals(meta.action()) && pos < end) {
-                        int payloadLineEnd = findLineEnd(body, pos, end);
+                        int payloadLineEnd = findLineEnd(scanBuf, pos, end);
                         pos = nextLineStart(payloadLineEnd, end);
                     }
                     continue;

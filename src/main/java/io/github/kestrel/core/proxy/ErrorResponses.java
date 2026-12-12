@@ -35,6 +35,8 @@ public final class ErrorResponses {
         response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
         if (HttpResponseStatus.UNAUTHORIZED.equals(status)) {
             response.headers().set(HttpHeaderNames.WWW_AUTHENTICATE, "Basic realm=\"kestrel\"");
+        } else if (HttpResponseStatus.TOO_MANY_REQUESTS.equals(status)) {
+            response.headers().set(HttpHeaderNames.RETRY_AFTER, "1");
         }
         HttpUtil.setKeepAlive(response, keepAlive);
 

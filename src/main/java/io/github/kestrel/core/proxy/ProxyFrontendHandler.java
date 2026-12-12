@@ -169,7 +169,8 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         state = State.ACQUIRING_BACKEND;
 
         BackendNode finalNode = targetNode;
-        connectionPool.acquire(inboundChannel.eventLoop(), finalNode).addListener(future -> {
+        boolean tlsEnabled = target.isTlsEnabled();
+        connectionPool.acquire(inboundChannel.eventLoop(), finalNode, target.sslContext()).addListener(future -> {
             if (!future.isSuccess()) {
                 log.error("Failed to acquire backend connection to {} for reqId={}", finalNode.address(), proxyCtx.getRequestId(), future.cause());
                 releasePendingContents();
@@ -185,11 +186,11 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
             if (!inboundChannel.isActive()) {
                 releasePendingContents();
                 state = State.IDLE;
-                connectionPool.release(inboundChannel.eventLoop(), finalNode, backendCh);
+                connectionPool.release(inboundChannel.eventLoop(), finalNode, tlsEnabled, backendCh);
                 return;
             }
 
-            Runnable onCompleted = () -> onBackendCompleted(inboundChannel, finalNode, backendCh);
+            Runnable onCompleted = () -> onBackendCompleted(inboundChannel, finalNode, tlsEnabled, backendCh);
             ProxyBackendHandler handler = new ProxyBackendHandler(proxyCtx, clientKeepAlive, readTimeoutMs, metrics, slowQueryAuditor, onCompleted);
             this.outboundChannel = backendCh;
             this.backendHandler = handler;
@@ -358,13 +359,13 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         ctx.close();
     }
 
-    private void onBackendCompleted(Channel inboundChannel, BackendNode node, Channel backendCh) {
+    private void onBackendCompleted(Channel inboundChannel, BackendNode node, boolean tlsEnabled, Channel backendCh) {
         if (this.outboundChannel == backendCh) {
             this.outboundChannel = null;
             this.backendHandler = null;
             this.state = State.IDLE;
         }
-        connectionPool.release(inboundChannel.eventLoop(), node, backendCh);
+        connectionPool.release(inboundChannel.eventLoop(), node, tlsEnabled, backendCh);
         if (inboundChannel.isActive()) {
             inboundChannel.config().setAutoRead(true);
         }

@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.kestrel.config.ProxyConfig;
 import io.github.kestrel.core.client.RoundRobinLoadBalancer;
 import io.github.kestrel.core.context.BackendNode;
+import io.netty.handler.ssl.SslContext;
 
+import javax.net.ssl.SSLContext;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -25,12 +27,16 @@ public class ClusterRegistry {
         private final String name;
         private final RoundRobinLoadBalancer loadBalancer;
         private final String basicAuthHeader;
+        private final SslContext nettySslContext;
+        private final SSLContext jdkSslContext;
         private volatile String detectedVersion = "unknown";
 
-        ClusterEntry(String name, RoundRobinLoadBalancer loadBalancer, String basicAuthHeader) {
+        ClusterEntry(String name, RoundRobinLoadBalancer loadBalancer, String basicAuthHeader, SslContext nettySslContext, SSLContext jdkSslContext) {
             this.name = name;
             this.loadBalancer = loadBalancer;
             this.basicAuthHeader = basicAuthHeader;
+            this.nettySslContext = nettySslContext;
+            this.jdkSslContext = jdkSslContext;
         }
 
         public String name() {
@@ -43,6 +49,18 @@ public class ClusterRegistry {
 
         public String basicAuthHeader() {
             return basicAuthHeader;
+        }
+
+        public SslContext nettySslContext() {
+            return nettySslContext;
+        }
+
+        public SSLContext jdkSslContext() {
+            return jdkSslContext;
+        }
+
+        public boolean isTlsEnabled() {
+            return nettySslContext != null;
         }
 
         public String detectedVersion() {
@@ -68,12 +86,14 @@ public class ClusterRegistry {
                 ProxyConfig.ClusterConfig cfg = entry.getValue();
                 List<BackendNode> nodes = cfg.getNodes().stream().map(n -> new BackendNode(n.getHost(), n.getPort())).toList();
                 String authHeader = encodeBasicAuth(cfg.getUsername(), cfg.getPassword());
-                map.put(name, new ClusterEntry(name, new RoundRobinLoadBalancer(nodes), authHeader));
+                SslContext nettySsl = SslContextFactory.buildNettyClientContext(cfg.getTls());
+                SSLContext jdkSsl = SslContextFactory.buildJdkClientContext(cfg.getTls());
+                map.put(name, new ClusterEntry(name, new RoundRobinLoadBalancer(nodes), authHeader, nettySsl, jdkSsl));
             }
         } else if (config.getBackend() != null && !config.getBackend().getNodes().isEmpty()) {
             String fallbackName = config.getDefaultCluster() != null ? config.getDefaultCluster() : "default";
             List<BackendNode> nodes = config.getBackend().getNodes().stream().map(n -> new BackendNode(n.getHost(), n.getPort())).toList();
-            map.put(fallbackName, new ClusterEntry(fallbackName, new RoundRobinLoadBalancer(nodes), null));
+            map.put(fallbackName, new ClusterEntry(fallbackName, new RoundRobinLoadBalancer(nodes), null, null, null));
         }
 
         if (map.isEmpty()) {
@@ -91,7 +111,7 @@ public class ClusterRegistry {
         if (entry == null) {
             return null;
         }
-        return new ClusterTarget(entry.name(), entry.loadBalancer().select(), entry.basicAuthHeader());
+        return new ClusterTarget(entry.name(), entry.loadBalancer().select(), entry.basicAuthHeader(), entry.nettySslContext());
     }
 
     public ClusterTarget selectDefaultTarget() {

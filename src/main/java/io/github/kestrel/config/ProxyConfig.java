@@ -12,6 +12,7 @@ public class ProxyConfig {
     private BackendConfig backend = new BackendConfig();
     private Map<String, ClusterConfig> clusters = new LinkedHashMap<>();
     private AuthConfig auth = new AuthConfig();
+    private RateLimitConfig rateLimit = new RateLimitConfig();
     private GuardConfig guard = new GuardConfig();
     private ObservabilityConfig observability = new ObservabilityConfig();
     private HealthCheckConfig healthCheck = new HealthCheckConfig();
@@ -54,6 +55,14 @@ public class ProxyConfig {
 
     public void setAuth(AuthConfig auth) {
         this.auth = auth;
+    }
+
+    public RateLimitConfig getRateLimit() {
+        return rateLimit;
+    }
+
+    public void setRateLimit(RateLimitConfig rateLimit) {
+        this.rateLimit = rateLimit;
     }
 
     public GuardConfig getGuard() {
@@ -127,6 +136,7 @@ public class ProxyConfig {
         private int maxPendingAcquires = 1024;
         private long maxTotalBufferedBytes = 64L * 1024 * 1024;
         private int clientIdleTimeoutSeconds = 120;
+        private int backendIdleTimeoutSeconds = 60;
 
         public List<NodeConfig> getNodes() {
             return nodes;
@@ -168,6 +178,14 @@ public class ProxyConfig {
             this.clientIdleTimeoutSeconds = clientIdleTimeoutSeconds;
         }
 
+        public int getBackendIdleTimeoutSeconds() {
+            return backendIdleTimeoutSeconds;
+        }
+
+        public void setBackendIdleTimeoutSeconds(int backendIdleTimeoutSeconds) {
+            this.backendIdleTimeoutSeconds = backendIdleTimeoutSeconds;
+        }
+
         public int getMaxConnectionsPerNodePerEventLoop() {
             return maxConnectionsPerNodePerEventLoop;
         }
@@ -189,6 +207,7 @@ public class ProxyConfig {
         private List<NodeConfig> nodes = new ArrayList<>();
         private String username = "";
         private String password = "";
+        private TlsConfig tls = new TlsConfig();
 
         public List<NodeConfig> getNodes() {
             return nodes;
@@ -212,6 +231,44 @@ public class ProxyConfig {
 
         public void setPassword(String password) {
             this.password = password;
+        }
+
+        public TlsConfig getTls() {
+            return tls;
+        }
+
+        public void setTls(TlsConfig tls) {
+            this.tls = tls;
+        }
+    }
+
+    public static class TlsConfig {
+        private boolean enabled = false;
+        private boolean insecureSkipVerify = false;
+        private String trustCertPath = "";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isInsecureSkipVerify() {
+            return insecureSkipVerify;
+        }
+
+        public void setInsecureSkipVerify(boolean insecureSkipVerify) {
+            this.insecureSkipVerify = insecureSkipVerify;
+        }
+
+        public String getTrustCertPath() {
+            return trustCertPath;
+        }
+
+        public void setTrustCertPath(String trustCertPath) {
+            this.trustCertPath = trustCertPath;
         }
     }
 
@@ -272,6 +329,7 @@ public class ProxyConfig {
         private boolean allowWrite = true;
         private boolean allowAdmin = false;
         private boolean allowMonitor = false;
+        private int rateLimitQps = 0;
 
         public String getPassword() {
             return password;
@@ -319,6 +377,44 @@ public class ProxyConfig {
 
         public void setAllowMonitor(boolean allowMonitor) {
             this.allowMonitor = allowMonitor;
+        }
+
+        public int getRateLimitQps() {
+            return rateLimitQps;
+        }
+
+        public void setRateLimitQps(int rateLimitQps) {
+            this.rateLimitQps = rateLimitQps;
+        }
+    }
+
+    public static class RateLimitConfig {
+        private boolean enabled = false;
+        private int defaultQps = 0;
+        private double burstMultiplier = 1.5;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getDefaultQps() {
+            return defaultQps;
+        }
+
+        public void setDefaultQps(int defaultQps) {
+            this.defaultQps = defaultQps;
+        }
+
+        public double getBurstMultiplier() {
+            return burstMultiplier;
+        }
+
+        public void setBurstMultiplier(double burstMultiplier) {
+            this.burstMultiplier = burstMultiplier;
         }
     }
 

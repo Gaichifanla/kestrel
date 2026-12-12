@@ -129,7 +129,7 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
     @Override
     public void channelWritabilityChanged(ChannelHandlerContext ctx) {
         Channel inboundChannel = proxyContext.getInboundChannel();
-        if (ctx.channel().isWritable() && inboundChannel.isActive()) {
+        if (!requestFullySent && ctx.channel().isWritable() && inboundChannel.isActive()) {
             inboundChannel.config().setAutoRead(true);
         }
     }

@@ -11,6 +11,7 @@ import io.github.kestrel.filter.builtin.BasicAuthFilter;
 import io.github.kestrel.filter.builtin.BulkGuardFilter;
 import io.github.kestrel.filter.builtin.ClusterRouteFilter;
 import io.github.kestrel.filter.builtin.DslGuardFilter;
+import io.github.kestrel.filter.builtin.RateLimitFilter;
 import io.github.kestrel.observability.ProxyMetrics;
 import io.github.kestrel.observability.SlowQueryAuditor;
 import io.netty.bootstrap.ServerBootstrap;
@@ -62,7 +63,7 @@ public class ProxyServer {
 
         ProxyConfig.ObservabilityConfig obsCfg = config.getObservability() != null ? config.getObservability() : new ProxyConfig.ObservabilityConfig();
         this.slowQueryAuditor = new SlowQueryAuditor(obsCfg.getSlowQueryThresholdMs(), obsCfg.getAuditQueueCapacity());
-        this.healthChecker = new ClusterHealthChecker(clusterRegistry, metrics, config.getHealthCheck());
+        this.healthChecker = new ClusterHealthChecker(clusterRegistry, connectionPool, metrics, config.getHealthCheck());
         this.healthChecker.start();
 
         BasicAuthFilter authFilter = new BasicAuthFilter(config.getAuth());
@@ -102,8 +103,9 @@ public class ProxyServer {
     }
 
     private List<ProxyFilter> assembleFilters(BasicAuthFilter authFilter, ClusterRegistry clusterRegistry) {
-        List<ProxyFilter> all = new ArrayList<>(spiFilters.size() + 4);
+        List<ProxyFilter> all = new ArrayList<>(spiFilters.size() + 5);
         all.add(authFilter);
+        all.add(new RateLimitFilter(config.getRateLimit(), config.getAuth()));
         all.add(new ClusterRouteFilter(clusterRegistry));
         all.add(new DslGuardFilter(config.getGuard()));
         all.add(new BulkGuardFilter(config.getGuard()));
@@ -140,10 +142,10 @@ public class ProxyServer {
             connectionPool.close();
         }
         if (bossGroup != null) {
-            bossGroup.shutdownGracefully();
+            bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
         }
         if (workerGroup != null) {
-            workerGroup.shutdownGracefully();
+            workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
         }
         log.info("kestrel stopped.");
     }

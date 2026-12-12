@@ -7,6 +7,7 @@ import io.github.kestrel.filter.ProxyFilter;
 import io.github.kestrel.protocol.RequestDescriptor;
 import io.github.kestrel.protocol.RestAction;
 import io.github.kestrel.protocol.SearchDslInspector;
+import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.QueryStringDecoder;
@@ -64,9 +65,15 @@ public class DslGuardFilter implements ProxyFilter {
             }
 
             if ("_search".equals(descriptor.endpoint()) || descriptor.endpoint().endsWith("/_search")) {
+                String contentEncoding = ctx.getRequest().headers().get(HttpHeaderNames.CONTENT_ENCODING);
                 ctx.enableBodyInspection(config.getMaxSearchBodyBytes(), body -> {
-                    Optional<String> bodyViolation = SearchDslInspector.inspect(body, config);
-                    bodyViolation.ifPresent(reason -> ctx.reject(HttpResponseStatus.FORBIDDEN, reason));
+                    Optional<String> bodyViolation = SearchDslInspector.inspect(body, contentEncoding, config);
+                    bodyViolation.ifPresent(reason -> {
+                        HttpResponseStatus status = reason.startsWith("Unsupported Content-Encoding")
+                                ? HttpResponseStatus.UNSUPPORTED_MEDIA_TYPE
+                                : HttpResponseStatus.FORBIDDEN;
+                        ctx.reject(status, reason);
+                    });
                 });
             }
         }
@@ -79,29 +86,45 @@ public class DslGuardFilter implements ProxyFilter {
             return Optional.empty();
         }
         Map<String, List<String>> params = new QueryStringDecoder(uri).parameters();
-        Integer from = parseIntParam(params, "from");
-        Integer size = parseIntParam(params, "size");
+        Long from = parseSafeLongParam(params, "from");
+        Long size = parseSafeLongParam(params, "size");
 
         if (size != null && config.getMaxSize() > 0 && size > config.getMaxSize()) {
             return Optional.of("Query param 'size' (" + size + ") exceeds maximum allowed limit (" + config.getMaxSize() + ")");
         }
-        int effectiveFrom = from != null ? from : 0;
-        int effectiveSize = size != null ? size : 10;
-        if ((from != null || size != null) && config.getMaxFromPlusSize() > 0 && ((long) effectiveFrom + effectiveSize) > config.getMaxFromPlusSize()) {
-            return Optional.of("Deep pagination blocked in query params: 'from + size' (" + ((long) effectiveFrom + effectiveSize) + ") exceeds limit (" + config.getMaxFromPlusSize() + ")");
+        long effectiveFrom = from != null ? from : 0L;
+        long effectiveSize = size != null ? size : 10L;
+        if ((from != null || size != null) && config.getMaxFromPlusSize() > 0) {
+            boolean overflow = effectiveFrom > 0 && effectiveSize > Long.MAX_VALUE - effectiveFrom;
+            long window = overflow ? Long.MAX_VALUE : effectiveFrom + effectiveSize;
+            if (window > config.getMaxFromPlusSize()) {
+                return Optional.of("Deep pagination blocked in query params: 'from + size' (" + window + ") exceeds limit (" + config.getMaxFromPlusSize() + ")");
+            }
         }
         return Optional.empty();
     }
 
-    private static Integer parseIntParam(Map<String, List<String>> params, String key) {
+    private static Long parseSafeLongParam(Map<String, List<String>> params, String key) {
         List<String> values = params.get(key);
         if (values == null || values.isEmpty()) {
             return null;
         }
-        try {
-            return Integer.parseInt(values.get(0));
-        } catch (NumberFormatException e) {
+        String raw = values.get(0).trim();
+        if (raw.isEmpty()) {
             return null;
+        }
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            // Pure digits overflowing long (e.g. ?size=999999999999999999999) must not bypass the guard
+            boolean allDigits = true;
+            for (int i = 0; i < raw.length(); i++) {
+                if (!Character.isDigit(raw.charAt(i))) {
+                    allDigits = false;
+                    break;
+                }
+            }
+            return allDigits ? Long.MAX_VALUE / 2 : null;
         }
     }
 }

@@ -8,6 +8,7 @@ import io.github.kestrel.filter.ProxyFilter;
 import io.github.kestrel.protocol.BulkMetadataInspector;
 import io.github.kestrel.protocol.RequestDescriptor;
 import io.github.kestrel.protocol.RestAction;
+import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpResponseStatus;
 
 import java.util.Optional;
@@ -44,9 +45,16 @@ public class BulkGuardFilter implements ProxyFilter {
         RequestDescriptor descriptor = ctx.getDescriptor();
         if (principal != null && descriptor.action() == RestAction.BULK) {
             String defaultIndex = descriptor.hasIndices() ? descriptor.indices().get(0) : null;
+            String contentEncoding = ctx.getRequest().headers().get(HttpHeaderNames.CONTENT_ENCODING);
+            int maxDecompressed = Math.max(config.getMaxBulkInspectBytes() * 2, config.getMaxBulkInspectBytes());
             ctx.enableBodyInspection(config.getMaxBulkInspectBytes(), body -> {
-                Optional<String> violation = BulkMetadataInspector.inspect(body, principal, defaultIndex);
-                violation.ifPresent(reason -> ctx.reject(HttpResponseStatus.FORBIDDEN, reason));
+                Optional<String> violation = BulkMetadataInspector.inspect(body, contentEncoding, principal, defaultIndex, maxDecompressed);
+                violation.ifPresent(reason -> {
+                    HttpResponseStatus status = reason.startsWith("Unsupported Content-Encoding")
+                            ? HttpResponseStatus.UNSUPPORTED_MEDIA_TYPE
+                            : HttpResponseStatus.FORBIDDEN;
+                    ctx.reject(status, reason);
+                });
             });
         }
 
