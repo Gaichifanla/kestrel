@@ -34,7 +34,7 @@ public class BasicAuthFilter implements ProxyFilter {
         this.enabled = authConfig != null && authConfig.isEnabled();
         Map<String, AccountRecord> map = new HashMap<>();
         if (authConfig != null && authConfig.getAccounts() != null) {
-            for (var entry : authConfig.getAccounts().entrySet()) {
+            for (Map.Entry<String, ProxyConfig.AccountConfig> entry : authConfig.getAccounts().entrySet()) {
                 String username = entry.getKey();
                 ProxyConfig.AccountConfig cfg = entry.getValue();
                 List<String> indices = cfg.getAllowedIndices() != null ? List.copyOf(cfg.getAllowedIndices()) : List.of();

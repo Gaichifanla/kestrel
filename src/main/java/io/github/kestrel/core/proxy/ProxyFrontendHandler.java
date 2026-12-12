@@ -15,6 +15,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -416,7 +417,7 @@ public class ProxyFrontendHandler extends SimpleChannelInboundHandler<HttpObject
         response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, bytes.length);
         HttpUtil.setKeepAlive(response, keepAlive);
 
-        var future = channel.writeAndFlush(response);
+        ChannelFuture future = channel.writeAndFlush(response);
         if (!keepAlive) {
             future.addListener(ChannelFutureListener.CLOSE);
         }

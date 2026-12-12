@@ -18,6 +18,7 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
@@ -86,7 +87,7 @@ public class ProxyServer {
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {
-                        var p = ch.pipeline();
+                        ChannelPipeline p = ch.pipeline();
                         if (clientIdleSec > 0) {
                             p.addLast("idle-state", new IdleStateHandler(0, 0, clientIdleSec, TimeUnit.SECONDS));
                         }

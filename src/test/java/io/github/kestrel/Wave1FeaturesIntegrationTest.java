@@ -27,17 +27,21 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.util.Base64;
 import java.util.List;
 import java.util.zip.GZIPOutputStream;
+import javax.net.ssl.KeyManagerFactory;
+import io.netty.channel.ChannelPipeline;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -195,10 +199,10 @@ class Wave1FeaturesIntegrationTest {
         assertEquals(0, proc.waitFor(), "keytool failed to generate test keystore");
 
         KeyStore ks = KeyStore.getInstance("PKCS12");
-        try (var in = java.nio.file.Files.newInputStream(ksFile.toPath())) {
+        try (InputStream in = Files.newInputStream(ksFile.toPath())) {
             ks.load(in, "changeit".toCharArray());
         }
-        var kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(ks, "changeit".toCharArray());
         SslContext serverSsl = SslContextBuilder.forServer(kmf).build();
 
@@ -253,7 +257,7 @@ class Wave1FeaturesIntegrationTest {
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {
-                        var p = ch.pipeline();
+                        ChannelPipeline p = ch.pipeline();
                         if (sslContext != null) {
                             p.addLast(sslContext.newHandler(ch.alloc()));
                         }

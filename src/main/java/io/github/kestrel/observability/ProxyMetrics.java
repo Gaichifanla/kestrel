@@ -88,7 +88,7 @@ public class ProxyMetrics {
 
         sb.append("# HELP kestrel_requests_total Total proxied requests by cluster, action, and status\n");
         sb.append("# TYPE kestrel_requests_total counter\n");
-        for (var entry : requestCounts.entrySet()) {
+        for (Map.Entry<RequestKey, LongAdder> entry : requestCounts.entrySet()) {
             RequestKey k = entry.getKey();
             sb.append("kestrel_requests_total{cluster=\"").append(escapeLabel(k.cluster()))
                     .append("\",action=\"").append(escapeLabel(k.action()))
@@ -98,21 +98,21 @@ public class ProxyMetrics {
 
         sb.append("# HELP kestrel_requests_rejected_total Total requests rejected by Kestrel filters\n");
         sb.append("# TYPE kestrel_requests_rejected_total counter\n");
-        for (var entry : rejectedCounts.entrySet()) {
+        for (Map.Entry<Integer, LongAdder> entry : rejectedCounts.entrySet()) {
             sb.append("kestrel_requests_rejected_total{status=\"").append(entry.getKey())
                     .append("\"} ").append(entry.getValue().sum()).append('\n');
         }
 
         sb.append("# HELP kestrel_slow_queries_total Total slow queries exceeding threshold\n");
         sb.append("# TYPE kestrel_slow_queries_total counter\n");
-        for (var entry : slowQueryCounts.entrySet()) {
+        for (Map.Entry<String, LongAdder> entry : slowQueryCounts.entrySet()) {
             sb.append("kestrel_slow_queries_total{cluster=\"").append(escapeLabel(entry.getKey()))
                     .append("\"} ").append(entry.getValue().sum()).append('\n');
         }
 
         sb.append("# HELP kestrel_request_duration_ms Request latency histogram in milliseconds\n");
         sb.append("# TYPE kestrel_request_duration_ms histogram\n");
-        for (var entry : latencyHistograms.entrySet()) {
+        for (Map.Entry<LatencyKey, LatencyHistogram> entry : latencyHistograms.entrySet()) {
             LatencyKey k = entry.getKey();
             LatencyHistogram h = entry.getValue();
             String c = escapeLabel(k.cluster());
@@ -137,7 +137,7 @@ public class ProxyMetrics {
 
         sb.append("# HELP kestrel_backend_node_up Backend Elasticsearch node health status (1=up, 0=down)\n");
         sb.append("# TYPE kestrel_backend_node_up gauge\n");
-        for (var entry : backendNodeHealth.entrySet()) {
+        for (Map.Entry<NodeKey, Boolean> entry : backendNodeHealth.entrySet()) {
             NodeKey k = entry.getKey();
             sb.append("kestrel_backend_node_up{cluster=\"").append(escapeLabel(k.cluster()))
                     .append("\",node=\"").append(escapeLabel(k.node()))

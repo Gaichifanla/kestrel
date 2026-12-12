@@ -8,6 +8,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoop;
 import io.netty.channel.pool.AbstractChannelPoolHandler;
 import io.netty.channel.pool.ChannelHealthChecker;
@@ -94,7 +95,7 @@ public class BackendConnectionPool {
                 new AbstractChannelPoolHandler() {
                     @Override
                     public void channelCreated(Channel ch) {
-                        var p = ch.pipeline();
+                        ChannelPipeline p = ch.pipeline();
                         if (sslContext != null) {
                             p.addLast("ssl", sslContext.newHandler(ch.alloc(), key.node().host(), key.node().port()));
                         }

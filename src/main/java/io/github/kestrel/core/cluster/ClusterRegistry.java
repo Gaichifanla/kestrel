@@ -81,7 +81,7 @@ public class ClusterRegistry {
         Map<String, ClusterEntry> map = new LinkedHashMap<>();
 
         if (config.getClusters() != null && !config.getClusters().isEmpty()) {
-            for (var entry : config.getClusters().entrySet()) {
+            for (Map.Entry<String, ProxyConfig.ClusterConfig> entry : config.getClusters().entrySet()) {
                 String name = entry.getKey();
                 ProxyConfig.ClusterConfig cfg = entry.getValue();
                 List<BackendNode> nodes = cfg.getNodes().stream().map(n -> new BackendNode(n.getHost(), n.getPort())).toList();

@@ -4,6 +4,7 @@ import io.github.kestrel.core.context.ProxyContext;
 import io.github.kestrel.observability.ProxyMetrics;
 import io.github.kestrel.observability.SlowQueryAuditor;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -99,7 +100,7 @@ public class ProxyBackendHandler extends SimpleChannelInboundHandler<HttpObject>
 
             boolean isLast = content instanceof LastHttpContent;
             if (isLast) {
-                var future = inboundChannel.writeAndFlush(ReferenceCountUtil.retain(content));
+                ChannelFuture future = inboundChannel.writeAndFlush(ReferenceCountUtil.retain(content));
                 if (!clientKeepAlive || !requestFullySent) {
                     future.addListener(ChannelFutureListener.CLOSE);
                 }

@@ -1,67 +1,76 @@
+# ==================== 1. 代理服务端监听配置 ====================
 server:
-  host: "0.0.0.0"
-  port: 19200
-  bossThreads: 1
-  workerThreads: 0 # 0 means Netty default (CPU cores * 2)
+  host: "0.0.0.0"          # 监听网卡地址，0.0.0.0 表示监听所有网卡
+  port: 19200              # 代理对外监听端口（默认 19200 避免与本地 ES 9200 冲突）
+  bossThreads: 1           # Netty Boss 线程数，负责接收 TCP 新连接，一般 1 即可
+  workerThreads: 0         # Netty Worker IO 线程数，0 表示使用 Netty 默认值（CPU 核数 * 2）
 
+# 未开启鉴权或未指定目标集群时，默认转发到的集群名称（需在下方 clusters 中定义）
 defaultCluster: "default"
 
+# ==================== 2. 连接池、超时与内存防护配置 ====================
 backend:
-  connectTimeoutMs: 3000
-  readTimeoutMs: 30000
-  maxConnectionsPerNodePerEventLoop: 16
-  maxPendingAcquires: 1024
-  maxTotalBufferedBytes: 67108864
-  clientIdleTimeoutSeconds: 120
-  backendIdleTimeoutSeconds: 60
+  connectTimeoutMs: 3000                 # 连接后端 ES 节点的 TCP 建连超时时间（毫秒）
+  readTimeoutMs: 30000                   # 等待后端 ES 返回响应的超时时间（毫秒），超时返回 504
+  maxConnectionsPerNodePerEventLoop: 16  # 每个 Worker IO 线程对单个 ES 节点维护的最大长连接数（总上限 = workerThreads * 节点数 * 该值）
+  maxPendingAcquires: 1024               # 连接池满时允许排队等待获取连接的最大请求数，超出直接报错 502
+  maxTotalBufferedBytes: 67108864        # 全局 Body 检查内存上限（字节，默认 64MB），防止高并发 _search/_bulk 检查打爆堆外内存，超限返回 429
+  clientIdleTimeoutSeconds: 120          # 客户端空闲连接超时断开时间（秒），0 表示不主动断开
+  backendIdleTimeoutSeconds: 60          # 连接池内后端 ES 空闲长连接自动回收时间（秒），防止僵尸连接导致偶发 502
 
+# ==================== 3. 后端物理 ES 集群清单 ====================
 clusters:
-  default:
-    nodes:
+  default:                               # 集群逻辑名称（供账号绑定与路由使用）
+    nodes:                               # 该集群下的后端 ES 节点列表（自动健康感知轮询）
       - host: "127.0.0.1"
         port: 9200
-    username: ""
-    password: ""
-    tls:
-      enabled: false
-      insecureSkipVerify: false
-      trustCertPath: ""
+    username: ""                         # 后端 ES 集群自身账号（可选；配置后转发时自动替换 Authorization 头，实现前后端凭证解耦）
+    password: ""                         # 后端 ES 集群自身密码（可选）
+    tls:                                 # 后端 ES HTTPS/TLS 配置（生产 ES 8 默认开启 HTTPS）
+      enabled: false                     # 是否启用 HTTPS 连接后端 ES
+      insecureSkipVerify: false          # 是否跳过服务端证书校验（仅限测试/自签证书环境，生产建议配 trustCertPath）
+      trustCertPath: ""                  # 受信任的 CA 证书文件路径（PEM 格式，留空则使用 JVM 默认信任库）
 
+# ==================== 4. 多账号认证与权限控制（HTTP Basic Auth） ====================
 auth:
-  enabled: false
+  enabled: false                         # 是否开启鉴权（false 时直接走 defaultCluster 透传；true 时强制校验 Basic Auth）
   accounts:
-    order-reader:
-      password: "changeme"
-      cluster: "default"
-      allowedIndices:
+    order-reader:                        # 账号名（客户端使用 HTTP Basic Auth 传入 username:password）
+      password: "changeme"               # 账号密码（开启 auth 时不能为空）
+      cluster: "default"                 # 该账号绑定的目标物理集群名称（必须在 clusters 中存在）
+      allowedIndices:                    # 允许访问的索引白名单，支持精确匹配、前缀通配（orders-*）或全量通配（*）
         - "orders-*"
-      allowWrite: false
-      allowAdmin: false
-      allowMonitor: false
-      rateLimitQps: 0
+      allowWrite: false                  # 是否允许写文档操作（INDEX_DOC / DELETE_DOC / BULK）
+      allowAdmin: false                  # 是否允许高危管理操作（建/删索引、改 mapping/settings、改集群配置等）
+      allowMonitor: false                # 是否允许只读监控操作（_cat、_cluster/health、/_kestrel/health、/_kestrel/metrics）
+      rateLimitQps: 0                    # 该账号独立的 QPS 限流上限，0 表示不单独限流
 
+# ==================== 5. 限流配置（无锁令牌桶） ====================
 rateLimit:
-  enabled: false
-  defaultQps: 0
-  burstMultiplier: 1.5
+  enabled: false                         # 是否开启全局兜底限流（账号独立 rateLimitQps > 0 时会自动生效，不依赖此总开关）
+  defaultQps: 0                          # 全局共享的 QPS 上限，0 表示不设全局上限
+  burstMultiplier: 1.5                   # 突发流量容忍倍数（桶容量 = QPS * burstMultiplier，最小 1.0）
 
+# ==================== 6. 高危操作与 DSL / Bulk 安全防护 ====================
 guard:
-  enabled: true
-  blockWildcardDelete: true
-  maxSearchBodyBytes: 1048576
-  maxBulkInspectBytes: 10485760
-  inspectBulkMetadata: true
-  maxFromPlusSize: 10000
-  maxSize: 1000
-  blockLeadingWildcard: true
+  enabled: true                          # 防护模块总开关
+  blockWildcardDelete: true              # 是否禁止通配符删索引（如 DELETE /*、DELETE /_all、DELETE /logs-*，防误删库）
+  maxSearchBodyBytes: 1048576            # 允许检查的 _search 请求体最大字节数（默认 1MB），超出直接返回 413
+  maxBulkInspectBytes: 10485760          # 开启鉴权时允许检查的 _bulk 请求体最大字节数（默认 10MB），超出返回 413
+  inspectBulkMetadata: true              # 开启鉴权时是否扫描 _bulk 奇数行元数据校验每条数据的 _index 权限（跳过偶数数据行）
+  maxFromPlusSize: 10000                 # 深分页拦截阈值（from + size 超过该值返回 403；0 表示不限制）
+  maxSize: 1000                          # 单次查询允许返回的最大文档数（size 超过该值返回 403；0 表示不限制）
+  blockLeadingWildcard: true             # 是否拦截左模糊通配符查询（如 wildcard: "*abc" 或 "?abc"，防全表扫描打满 CPU）
 
+# ==================== 7. 可观测性（慢查询审计与 Prometheus 指标） ====================
 observability:
-  slowQueryThresholdMs: 500
-  auditQueueCapacity: 4096
-  metricsEnabled: true
+  slowQueryThresholdMs: 500              # 慢查询判定阈值（毫秒），耗时超过该值的请求会异步输出到 kestrel.slowquery 日志；0 表示关闭
+  auditQueueCapacity: 4096               # 异步慢查询审计有界队列容量（队满自动丢弃，绝不阻塞 Netty IO 线程）
+  metricsEnabled: true                   # 是否开启 /_kestrel/metrics Prometheus 监控指标端点
 
+# ==================== 8. 后端节点主动健康检查与版本探测 ====================
 healthCheck:
-  enabled: true
-  intervalMs: 10000
-  timeoutMs: 2000
-  unhealthyThreshold: 3
+  enabled: true                          # 是否开启定时探活（通过虚拟线程并发请求后端 GET /）
+  intervalMs: 10000                      # 探活时间间隔（毫秒，默认每 10 秒一轮）
+  timeoutMs: 2000                        # 单次探活请求超时时间（毫秒）
+  unhealthyThreshold: 3                  # 连续探测失败多少次后将该节点摘除出负载均衡，并清理其旧连接池

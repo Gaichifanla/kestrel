@@ -31,7 +31,7 @@ public class RateLimitFilter implements ProxyFilter {
 
         Map<String, TokenBucket> map = new HashMap<>();
         if (authConfig != null && authConfig.getAccounts() != null) {
-            for (var entry : authConfig.getAccounts().entrySet()) {
+            for (Map.Entry<String, ProxyConfig.AccountConfig> entry : authConfig.getAccounts().entrySet()) {
                 int qps = entry.getValue().getRateLimitQps();
                 if (qps > 0) {
                     map.put(entry.getKey(), new TokenBucket(qps, burstMult));

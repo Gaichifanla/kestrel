@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 public final class ConfigLoader {
 
@@ -57,12 +58,12 @@ public final class ConfigLoader {
             throw new IllegalArgumentException("At least one Elasticsearch cluster or backend node must be configured.");
         }
         if (hasClusters) {
-            for (var entry : config.getClusters().entrySet()) {
-                var c = entry.getValue();
+            for (Map.Entry<String, ProxyConfig.ClusterConfig> entry : config.getClusters().entrySet()) {
+                ProxyConfig.ClusterConfig c = entry.getValue();
                 if (c == null || c.getNodes() == null || c.getNodes().isEmpty()) {
                     throw new IllegalArgumentException("Cluster '" + entry.getKey() + "' must define at least one node.");
                 }
-                for (var node : c.getNodes()) {
+                for (ProxyConfig.NodeConfig node : c.getNodes()) {
                     if (node.getHost() == null || node.getHost().isBlank() || node.getPort() <= 0 || node.getPort() > 65535) {
                         throw new IllegalArgumentException("Invalid node in cluster '" + entry.getKey() + "': " + node.getHost() + ":" + node.getPort());
                     }
@@ -73,9 +74,9 @@ public final class ConfigLoader {
             if (config.getAuth().getAccounts() == null || config.getAuth().getAccounts().isEmpty()) {
                 throw new IllegalArgumentException("auth.enabled is true but no accounts are configured.");
             }
-            for (var entry : config.getAuth().getAccounts().entrySet()) {
+            for (Map.Entry<String, ProxyConfig.AccountConfig> entry : config.getAuth().getAccounts().entrySet()) {
                 String user = entry.getKey();
-                var acc = entry.getValue();
+                ProxyConfig.AccountConfig acc = entry.getValue();
                 if (acc == null || acc.getPassword() == null || acc.getPassword().isEmpty()) {
                     throw new IllegalArgumentException("Account '" + user + "' must have a non-empty password.");
                 }
