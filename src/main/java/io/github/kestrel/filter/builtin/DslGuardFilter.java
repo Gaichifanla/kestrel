@@ -6,26 +6,33 @@ import io.github.kestrel.filter.FilterChain;
 import io.github.kestrel.filter.ProxyFilter;
 import io.github.kestrel.protocol.RequestDescriptor;
 import io.github.kestrel.protocol.RestAction;
-import io.github.kestrel.protocol.SearchDslInspector;
+import io.github.kestrel.protocol.dsl.DslEvaluationResult;
+import io.github.kestrel.protocol.dsl.DslRule;
+import io.github.kestrel.protocol.dsl.DslRuleEngine;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.QueryStringDecoder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
- * Protects Elasticsearch clusters from destructive index deletions and risky _search DSL queries
- * (deep pagination, oversized result windows, leading wildcard queries).
+ * Protects Elasticsearch clusters from destructive wildcard index deletions and risky _search DSL queries
+ * using the configurable single-pass DslRuleEngine (default baseline + YAML overrides & custom rules).
  */
 public class DslGuardFilter implements ProxyFilter {
 
+    private static final Logger log = LoggerFactory.getLogger(DslGuardFilter.class);
+
     private final ProxyConfig.GuardConfig config;
+    private final DslRuleEngine ruleEngine;
 
     public DslGuardFilter(ProxyConfig.GuardConfig config) {
         this.config = config != null ? config : new ProxyConfig.GuardConfig();
+        this.ruleEngine = new DslRuleEngine(this.config);
     }
 
     @Override
@@ -56,52 +63,54 @@ public class DslGuardFilter implements ProxyFilter {
             return;
         }
 
-        // 2. Search-specific guards: URL query params + on-demand streaming body inspection
+        // 2. Search-specific guards powered by DslRuleEngine
         if (descriptor.action() == RestAction.SEARCH) {
-            Optional<String> queryViolation = checkQueryParams(ctx.getRequest().uri());
-            if (queryViolation.isPresent()) {
-                ctx.reject(HttpResponseStatus.FORBIDDEN, queryViolation.get());
-                return;
-            }
+            String cluster = ctx.getTarget() != null ? ctx.getTarget().clusterName() : ctx.getTargetCluster();
+            String account = ctx.getPrincipal() != null ? ctx.getPrincipal().username() : null;
+            List<DslRule> activeRules = ruleEngine.selectActiveRules(cluster, descriptor.indices(), account);
 
-            if ("_search".equals(descriptor.endpoint()) || descriptor.endpoint().endsWith("/_search")) {
-                String contentEncoding = ctx.getRequest().headers().get(HttpHeaderNames.CONTENT_ENCODING);
-                ctx.enableBodyInspection(config.getMaxSearchBodyBytes(), body -> {
-                    Optional<String> bodyViolation = SearchDslInspector.inspect(body, contentEncoding, config);
-                    bodyViolation.ifPresent(reason -> {
-                        HttpResponseStatus status = reason.startsWith("Unsupported Content-Encoding")
-                                ? HttpResponseStatus.UNSUPPORTED_MEDIA_TYPE
-                                : HttpResponseStatus.FORBIDDEN;
-                        ctx.reject(status, reason);
+            if (!activeRules.isEmpty()) {
+                DslEvaluationResult queryResult = checkQueryParams(ctx.getRequest().uri(), activeRules);
+                logWarnings(ctx, queryResult.warnings());
+                if (queryResult.blocked()) {
+                    ctx.reject(queryResult.status(), queryResult.blockedReason());
+                    return;
+                }
+
+                if ("_search".equals(descriptor.endpoint()) || descriptor.endpoint().endsWith("/_search")) {
+                    String contentEncoding = ctx.getRequest().headers().get(HttpHeaderNames.CONTENT_ENCODING);
+                    ctx.enableBodyInspection(config.getMaxSearchBodyBytes(), body -> {
+                        DslEvaluationResult bodyResult = ruleEngine.evaluateBody(body, contentEncoding, activeRules);
+                        logWarnings(ctx, bodyResult.warnings());
+                        if (bodyResult.blocked()) {
+                            ctx.reject(bodyResult.status(), bodyResult.blockedReason());
+                        }
                     });
-                });
+                }
             }
         }
 
         chain.next(ctx);
     }
 
-    private Optional<String> checkQueryParams(String uri) {
+    private DslEvaluationResult checkQueryParams(String uri, List<DslRule> activeRules) {
         if (uri == null || uri.indexOf('?') < 0) {
-            return Optional.empty();
+            return DslEvaluationResult.allowed(List.of());
         }
         Map<String, List<String>> params = new QueryStringDecoder(uri).parameters();
         Long from = parseSafeLongParam(params, "from");
         Long size = parseSafeLongParam(params, "size");
+        return ruleEngine.evaluateQueryParams(from, size, activeRules);
+    }
 
-        if (size != null && config.getMaxSize() > 0 && size > config.getMaxSize()) {
-            return Optional.of("Query param 'size' (" + size + ") exceeds maximum allowed limit (" + config.getMaxSize() + ")");
+    private void logWarnings(ProxyContext ctx, List<String> warnings) {
+        if (warnings.isEmpty()) {
+            return;
         }
-        long effectiveFrom = from != null ? from : 0L;
-        long effectiveSize = size != null ? size : 10L;
-        if ((from != null || size != null) && config.getMaxFromPlusSize() > 0) {
-            boolean overflow = effectiveFrom > 0 && effectiveSize > Long.MAX_VALUE - effectiveFrom;
-            long window = overflow ? Long.MAX_VALUE : effectiveFrom + effectiveSize;
-            if (window > config.getMaxFromPlusSize()) {
-                return Optional.of("Deep pagination blocked in query params: 'from + size' (" + window + ") exceeds limit (" + config.getMaxFromPlusSize() + ")");
-            }
+        String user = ctx.getPrincipal() != null ? ctx.getPrincipal().username() : "-";
+        for (String warning : warnings) {
+            log.warn("DSL_RULE_WARN reqId={} user={} uri={} detail={}", ctx.getRequestId(), user, ctx.getRequest().uri(), warning);
         }
-        return Optional.empty();
     }
 
     private static Long parseSafeLongParam(Map<String, List<String>> params, String key) {
@@ -116,7 +125,6 @@ public class DslGuardFilter implements ProxyFilter {
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException e) {
-            // Pure digits overflowing long (e.g. ?size=999999999999999999999) must not bypass the guard
             boolean allDigits = true;
             for (int i = 0; i < raw.length(); i++) {
                 if (!Character.isDigit(raw.charAt(i))) {

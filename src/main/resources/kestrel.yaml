@@ -61,6 +61,25 @@ guard:
   maxFromPlusSize: 10000                 # 深分页拦截阈值（from + size 超过该值返回 403；0 表示不限制）
   maxSize: 1000                          # 单次查询允许返回的最大文档数（size 超过该值返回 403；0 表示不限制）
   blockLeadingWildcard: true             # 是否拦截左模糊通配符查询（如 wildcard: "*abc" 或 "?abc"，防全表扫描打满 CPU）
+  useDefaultRules: true                  # 自动加载内置默认规则基线（含 no-script / no-regexp / max-agg-size / max-query-depth / max-agg-depth 等）
+  rules: []                              # 可按 id 覆写内置规则（如 action: WARN、exemptAccounts、params），或指定 type 新增自定义规则
+  # rules 配置示例：
+  #   - id: "no-script"                  # 覆写内置 script 规则：改为灰度告警并豁免分析账号
+  #     action: "WARN"
+  #     exemptAccounts: ["bi-analyst"]
+  #   - id: "max-query-depth"            # 覆写内置查询嵌套深度：拒绝 4 层及以上 bool/nested 嵌套
+  #     action: "BLOCK"
+  #     params:
+  #       maxDepth: 3
+  #   - id: "max-agg-depth"              # 覆写内置子聚合嵌套深度：拒绝 4 层及以上子聚合
+  #     action: "BLOCK"
+  #     params:
+  #       maxDepth: 3
+  #   - id: "forbid-heavy-aggs"          # 新增通用关键字黑名单规则
+  #     type: "FORBIDDEN_FIELD"
+  #     action: "BLOCK"
+  #     params:
+  #       fields: ["significant_terms", "sampler"]
 
 # ==================== 7. 可观测性（慢查询审计与 Prometheus 指标） ====================
 observability:

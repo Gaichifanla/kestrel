@@ -571,6 +571,10 @@ public class ProxyConfig {
         private int maxSize = 1000;
         /** 是否拦截左模糊通配符查询（*abc / ?abc） */
         private boolean blockLeadingWildcard = true;
+        /** 是否自动加载内置默认 DSL 防护规则基线（深分页、大 size、左模糊、script、regexp、大聚合、嵌套深度） */
+        private boolean useDefaultRules = true;
+        /** 自定义规则列表（按 id 覆写内置默认规则，或指定 type 新增规则） */
+        private List<DslRuleConfig> rules = new ArrayList<>();
 
         public boolean isEnabled() {
             return enabled;
@@ -634,6 +638,118 @@ public class ProxyConfig {
 
         public void setBlockLeadingWildcard(boolean blockLeadingWildcard) {
             this.blockLeadingWildcard = blockLeadingWildcard;
+        }
+
+        public boolean isUseDefaultRules() {
+            return useDefaultRules;
+        }
+
+        public void setUseDefaultRules(boolean useDefaultRules) {
+            this.useDefaultRules = useDefaultRules;
+        }
+
+        public List<DslRuleConfig> getRules() {
+            return rules;
+        }
+
+        public void setRules(List<DslRuleConfig> rules) {
+            this.rules = rules;
+        }
+    }
+
+    /**
+     * 单条 DSL 防护规则配置（支持按 id 覆写内置规则，或按 type 新增自定义规则）。
+     */
+    public static class DslRuleConfig {
+        /** 规则唯一标识；与内置规则同 id 时会合并覆写默认规则 */
+        private String id;
+        /** 规则类型（MAX_SIZE / MAX_FROM_PLUS_SIZE / NO_LEADING_WILDCARD / NO_SCRIPT / NO_REGEXP / MAX_AGG_SIZE / MAX_QUERY_DEPTH / MAX_AGG_DEPTH / FORBIDDEN_FIELD） */
+        private String type;
+        /** 是否启用该规则（覆写内置规则时可填 false 关闭） */
+        private Boolean enabled;
+        /** 命中后的动作：BLOCK（拦截回 403）或 WARN（仅打告警日志放行） */
+        private String action;
+        /** 生效集群白名单（留空表示对所有集群生效） */
+        private List<String> clusters;
+        /** 生效索引模式白名单，支持前缀通配如 orders-*（留空表示对所有索引生效） */
+        private List<String> indices;
+        /** 生效账号白名单（留空表示对所有账号生效） */
+        private List<String> accounts;
+        /** 豁免账号列表（命中豁免列表的账号跳过本条规则） */
+        private List<String> exemptAccounts;
+        /** 规则参数（如 maxSize、maxDepth、maxFromPlusSize、fields） */
+        private Map<String, Object> params;
+
+        public String getId() {
+            return id;
+        }
+
+        public void setId(String id) {
+            this.id = id;
+        }
+
+        public String getType() {
+            return type;
+        }
+
+        public void setType(String type) {
+            this.type = type;
+        }
+
+        public Boolean getEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(Boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getAction() {
+            return action;
+        }
+
+        public void setAction(String action) {
+            this.action = action;
+        }
+
+        public List<String> getClusters() {
+            return clusters;
+        }
+
+        public void setClusters(List<String> clusters) {
+            this.clusters = clusters;
+        }
+
+        public List<String> getIndices() {
+            return indices;
+        }
+
+        public void setIndices(List<String> indices) {
+            this.indices = indices;
+        }
+
+        public List<String> getAccounts() {
+            return accounts;
+        }
+
+        public void setAccounts(List<String> accounts) {
+            this.accounts = accounts;
+        }
+
+        public List<String> getExemptAccounts() {
+            return exemptAccounts;
+        }
+
+        public void setExemptAccounts(List<String> exemptAccounts) {
+            this.exemptAccounts = exemptAccounts;
+        }
+
+        public Map<String, Object> getParams() {
+            return params;
+        }
+
+        public void setParams(Map<String, Object> params) {
+            this.params = params;
         }
     }
 
